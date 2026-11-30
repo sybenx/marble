@@ -24,7 +24,7 @@ LOCK=${NOTES_SMOKE_LOCK-$HOME/.claude/heavy-lock.sh}; [ -x "$LOCK" ] || LOCK=""
 P1=${SMOKE_PORT:-7457}; P2=$((P1 + 1))
 WORK=$(mktemp -d -t notes-smoke)
 PIDS=()
-cleanup() { local s=$?; for p in $PIDS; do kill $p 2>/dev/null; done; wait 2>/dev/null; rm -rf "$WORK"; exit $s; }
+cleanup() { local s=$?; set +e; for p in $PIDS; do kill $p 2>/dev/null; done; wait 2>/dev/null; rm -rf "$WORK"; exit $s; }
 trap cleanup EXIT INT TERM
 fail() { echo "NOTES SYNC SMOKE FAILED: $1"; exit 1; }
 
