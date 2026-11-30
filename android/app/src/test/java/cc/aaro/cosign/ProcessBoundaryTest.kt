@@ -22,12 +22,12 @@ class ProcessBoundaryTest {
     /** What holds or uses a share. */
     private val keyMaterial = Regex("""\b(Signer|Signers|Secrets|FrostNative|Frost\.(sign|commit|ecdh\w*|aggregate)|Lists|Relays|Dkg|Refresh|Backup|signers)\b""")
     /** What shows strangers' posts, pictures and video. */
-    private val untrusted = Regex("""\b(Social|People|Sources|Fetch|Images|Translate|Places|TubeFeed|ExoPlayer|WebView|media3|Coil|instance\.accounts)\b""")
+    private val untrusted = Regex("""\b(Social|People|Sources|Fetch|Images|Translate|ExoPlayer|WebView|media3|Coil|instance\.accounts)\b""")
 
     /** Runs in both: the Application that sets each one up. */
     private val either = listOf("CosignApp.kt")
     /** Runs only in the signer process. */
-    private val signerOnly = listOf("SignerActivity.kt", "AskActivity.kt", "CosignService.kt", "Nip55Activity.kt", "Push.kt", "DecisionReceiver.kt", "BootReceiver.kt")
+    private val signerOnly = listOf("SignerActivity.kt", "AskActivity.kt", "CosignService.kt", "Nip55Activity.kt", "DecisionReceiver.kt", "BootReceiver.kt")
 
     /** Everything else runs in the main process (a new screen too, without being listed here): the UI, the feed, what both draw. */
     private val mainSide get() = src.walk().filter { it.isFile && it.name.endsWith(".kt") }.map { it.relativeTo(src).path }
@@ -52,7 +52,7 @@ class ProcessBoundaryTest {
         val manifest = File("src/main/AndroidManifest.xml").readText()
         val components = Regex("""<(activity|service|provider|receiver)\b([^>]*)>""").findAll(manifest)
             .associate { m -> Regex("""android:name="([^"]+)"""").find(m.groupValues[2])!!.groupValues[1] to Regex("""android:process="([^"]+)"""").find(m.groupValues[2])?.groupValues?.get(1) }
-        for (c in listOf(".SignerActivity", ".AskActivity", ".Nip55Activity", ".CosignService", ".DecisionReceiver", ".Push", ".BootReceiver"))
+        for (c in listOf(".SignerActivity", ".AskActivity", ".Nip55Activity", ".CosignService", ".DecisionReceiver", ".BootReceiver"))
             assertEquals(c, ":signer", components[c])
         assertEquals("the UI", null, components[".MainActivity"])
     }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import cc.aaro.cosign.core.Asking
 import cc.aaro.cosign.core.BoxAsk
+import cc.aaro.cosign.core.BoxDown
 import cc.aaro.cosign.core.Clock
 import cc.aaro.cosign.core.HomeLetIn
 import okhttp3.MediaType.Companion.toMediaType
@@ -80,8 +81,6 @@ class Signer(private val context: Context, val slot: String = "0") {
     private fun named(base: String) = if (slot == "0") base else "$base.$slot"
     interface Listener {
         fun onAsk(ask: Ask); fun onAskGone(id: String); fun onStatus()
-        fun onDeleting(d: Deleting) {}; fun onDeletingGone(batch: String) {}
-        fun onBatch(b: BatchAsk) {}; fun onBatchGone(batch: String) {}
         /** Something to say while the app isn't on screen (a sign-in that didn't go through). A tap opens [open] ("changes": Recent changes), or the app. */
         fun onNotice(title: String, text: String, open: String? = null) {}
         /** Something hard to undo waits for Yes or No: shown with both as buttons. */
@@ -99,8 +98,8 @@ class Signer(private val context: Context, val slot: String = "0") {
     /** Which account this is, for a notification or a list: its npub, shortened. */
     val label get() = ui.value.member?.group?.npub?.let { if (it.length > 20) it.take(12) + "…" + it.takeLast(6) else it } ?: "New key"
     val isMember get() = ui.value.member != null
-    /** One device and one box: lose this phone and the account is gone. (The old paper backup's nudge.) */
-    val needsPaper get() = !ui.value.keptKey && (ui.value.member?.group?.members?.let { ms -> ms.count { !it.blocked } <= 2 } ?: false)
+    /** One device and one box: lose this phone and the account is gone. */
+    val needsSecondDevice get() = !ui.value.keptKey && (ui.value.member?.group?.members?.let { ms -> ms.count { !it.blocked } <= 2 } ?: false)
 
     private val prefs = context.getSharedPreferences(named("keykin-account"), Context.MODE_PRIVATE)
     private val work = Executors.newCachedThreadPool()
@@ -211,8 +210,28 @@ class Signer(private val context: Context, val slot: String = "0") {
             context.registerReceiver(r, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF))
             screenOff = r
         }
+        watchNetwork()
     }
-    fun stop() { pinger?.cancel(false); pinger = null; lookout?.cancel(false); lookout = null; waiter.stop(); sites.stop(); sharedXs.forgetAll() }
+    fun stop() { pinger?.cancel(false); pinger = null; lookout?.cancel(false); lookout = null; waiter.stop(); sites.stop(); sharedXs.forgetAll(); unwatchNetwork() }
+
+    /** When the phone gets a network back, or moves to another, sites' relays are tried at once instead of after a wait. */
+    private var netWatch: android.net.ConnectivityManager.NetworkCallback? = null
+    private fun watchNetwork() {
+        if (netWatch != null) return
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            private var last: android.net.Network? = null
+            override fun onAvailable(n: android.net.Network) {
+                val moved = last != null && last != n; last = n
+                work.execute { try { sites.reconnectNow(fresh = moved) } catch (_: Exception) { } }
+            }
+        }
+        try { cm.registerDefaultNetworkCallback(cb); netWatch = cb } catch (_: Exception) { }
+    }
+    private fun unwatchNetwork() {
+        val cb = netWatch ?: return; netWatch = null
+        try { context.getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) } catch (_: Exception) { }
+    }
 
     /** Ask the box who is in the account. Also how this phone learns it was blocked. */
     fun refresh() {
@@ -558,8 +577,6 @@ class Signer(private val context: Context, val slot: String = "0") {
     private var pendingInvite: Invite? = null
     private var pendingLogin: String? = null
 
-    /** A paper backup's code was pasted. Keykin v2 has no paper backup yet (PLAN.md, open decision). */
-    fun pastedBackup(text: String) = scan(text, true)
     /** Whatever the camera read. */
     fun scanned(text: String) = scan(text, false)
     /** The same, for a code that was copied and pasted: a site's code is then checked by comparing digits. */
@@ -1101,7 +1118,7 @@ class Signer(private val context: Context, val slot: String = "0") {
 
     fun askReportLost(d: Member) = ui.update { it.copy(reporting = d) }
     fun cancelReportLost() = ui.update { it.copy(reporting = null) }
-    /** Block a device (one press, no fingerprint), then cycle the keys so its piece fits nothing (fingerprint). */
+    /** Block a device (one press, no fingerprint), then cycle the keys so its piece no longer works with the box (fingerprint). A whole key it kept still signs. */
     fun confirmReportLost() {
         val d = ui.value.reporting ?: return
         val pk = d.pk ?: return
@@ -1112,7 +1129,7 @@ class Signer(private val context: Context, val slot: String = "0") {
             note("Blocked ${d.name}", "denied")
             ui.update { it.copy(needsCycle = true, working = "Cycling your keys…") }
             Device.cycle(me, h, fp("Cycle your keys"), send(h))
-            note("Cycled your keys: ${d.name}'s piece no longer fits", "approved")
+            note("Cycled your keys: ${d.name}'s piece no longer works with your box", "approved")
         }
     }
     /** Cycle the keys by itself: after a block whose cycle was cancelled, or one made from another device. */
@@ -1128,9 +1145,12 @@ class Signer(private val context: Context, val slot: String = "0") {
         }
     }
 
-    /** Form the whole key on this phone and show it (the old "take my account out"). The only place an nsec exists. */
-    fun takeOutViaServers() {
-        if (held == null) {
+    /**
+     * Show the whole key (nsec), after a fingerprint. When this phone keeps it (tier 1, or brought in and not forgotten),
+     * it is shown from here and the box isn't asked; otherwise it is formed with the box's piece, the only time it exists.
+     */
+    fun showWholeKey() {
+        if (held == null || secrets.load("nsec") != null) {
             val k0 = localKey() ?: return
             k0.fill(0)
             ui.update { it.copy(takeOut = TakeOut(TakeOut.Stage.WAITING, "Waiting for your fingerprint…"), error = null) }
@@ -1167,7 +1187,8 @@ class Signer(private val context: Context, val slot: String = "0") {
     private val debuggable get() = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
     private val sites: SiteSigner by lazy {
         val st = secrets.load("signer")?.let { try { JSONObject(it) } catch (_: Exception) { null } } ?: SiteSigner.fresh().also { secrets.save("signer", it.toString()) }
-        SiteSigner({ accountHex() }, ::siteAct, st, { secrets.save("signer", it.toString()); showSites(); grantsChanged() }, { if (debuggable) android.util.Log.i("Keykin", it) }, ::childKnown)
+        SiteSigner({ accountHex() }, ::siteAct, st, { secrets.save("signer", it.toString()); showSites(); grantsChanged() }, { if (debuggable) android.util.Log.i("Keykin", it) }, ::childKnown,
+            { secrets.save("signer", it.toString()) })
     }
     private val qrstStore = Store(object : KeyValue {
         private val prefs = context.getSharedPreferences("qrst", Context.MODE_PRIVATE)
@@ -1178,10 +1199,8 @@ class Signer(private val context: Context, val slot: String = "0") {
     private var connecting: PairingParams? = null
     private var connectPasted = false
     private var digitsAnswer: CompletableFuture<Boolean>? = null
-    /** A nostrconnect:// code waiting for a yes: the site's key, its relays, its secret. */
-    private var nostrConnect: Triple<String, List<String>, String>? = null
-    /** That code's `device=` label (Keykin SPEC 11.5), and whether it was pasted. */
-    private var nostrConnectDevice: String? = null
+    /** A nostrconnect:// code waiting for a yes. */
+    private var nostrConnect: NostrConnectCode? = null
     /** The sign-in is finishing while you're back in the app that asked. */
     @Volatile var connectInBackground = false
 
@@ -1314,37 +1333,58 @@ class Signer(private val context: Context, val slot: String = "0") {
         ui.update { it.copy(connect = null, loginAsk = null) }
     }
 
-    /** [accountPage]: the code that carried this link was marked as a Keykin account page's. */
-    private fun scannedNostrConnect(text: String, accountPage: Boolean = false) {
+    /**
+     * A nostrconnect:// code, read: the site's key, its relays and secret, its `device=` label (Keykin SPEC 11.5), what
+     * the site says it is (its web address if it gave one, else its name), its `url`, and whether it asks to decrypt.
+     */
+    private class NostrConnectCode(val client: String, val relays: List<String>, val secret: String, val device: String?, val site: String, val url: String?, val wantsLists: Boolean)
+    /** [text] read, or the plain words for what's wrong with it. */
+    private fun readNostrConnect(text: String): Pair<NostrConnectCode?, String?> {
+        if (!isMember) return null to "Set up your account on this phone first."
         val uri = Uri.parse(text.replaceFirst(Regex("^nostrconnect:(?!//)"), "nostrconnect://"))
         val client = uri.host?.lowercase()
         val relayList = uri.getQueryParameters("relay").filter { it.startsWith("wss://") || (debuggable && it.startsWith("ws://")) }
         val secret = uri.getQueryParameter("secret")
-        when {
-            !isMember -> ui.update { it.copy(error = "Set up your account on this phone first.") }
-            !isHex32(client) || relayList.isEmpty() || secret.isNullOrBlank() -> ui.update { it.copy(error = "That nostrconnect code is incomplete. Ask the site for a new one.") }
-            usedCode(client!!) -> ui.update { it.copy(error = "You've already used that code. Ask the site for a new one.") }
-            else -> {
-                // What the site says it is: its web address if it gave one, else its name.
-                val site = uri.getQueryParameter("url")?.let { Uri.parse(it).let { u -> u.host?.let { h -> if (u.port > 0) "$h:${u.port}" else h } } }
-                    ?: uri.getQueryParameter("name")?.take(40)?.trim()?.ifBlank { null } ?: "This app"
-                nostrConnect = Triple(client, relayList, secret); nostrConnectDevice = uri.getQueryParameter("device"); connecting = null; pendingLogin = null
-                choice = siteChoice(uri.getQueryParameter("url"), accountPage || SiteChoice.marked(text))
-                // "Read your private lists" starts on when the site asks for decrypting (NIP-46 perms); DMs never do.
-                val wants = SiteScopes.asksLists(uri.getQueryParameter("perms"))
-                ui.update { it.copy(error = null, connect = confirmCard(site, choice).copy(wantsLists = wants)) }
-            }
-        }
+        if (!isHex32(client) || relayList.isEmpty() || secret.isNullOrBlank()) return null to "That nostrconnect code is incomplete. Ask the site for a new one."
+        if (usedCode(client!!)) return null to "You've already used that code. Ask the site for a new one."
+        val url = uri.getQueryParameter("url")
+        val site = url?.let { Uri.parse(it).let { u -> u.host?.let { h -> if (u.port > 0) "$h:${u.port}" else h } } }
+            ?: uri.getQueryParameter("name")?.take(40)?.trim()?.ifBlank { null } ?: "This app"
+        // "Read your private lists" starts on when the site asks for decrypting (NIP-46 perms); DMs never do.
+        return NostrConnectCode(client, relayList, secret, uri.getQueryParameter("device"), site, url, SiteScopes.asksLists(uri.getQueryParameter("perms"))) to null
+    }
+    /** [accountPage]: the code that carried this link was marked as a Keykin account page's. */
+    private fun scannedNostrConnect(text: String, accountPage: Boolean = false) {
+        val (nc, wrong) = readNostrConnect(text)
+        if (nc == null) return ui.update { it.copy(error = wrong) }
+        nostrConnect = nc; connecting = null; pendingLogin = null
+        choice = siteChoice(nc.url, accountPage || SiteChoice.marked(text))
+        ui.update { it.copy(error = null, connect = confirmCard(nc.site, choice).copy(wantsLists = nc.wantsLists)) }
     }
     private fun confirmNostrConnect(place: String? = null, lists: Boolean = false, dms: Boolean = false) {
-        val (client, relays, secret) = nostrConnect ?: return
-        val origin = ui.value.connect?.origin ?: "a site"
-        useCode(client)
-        ui.update { it.copy(connect = Connect(origin, Connect.Stage.WORKING, "Telling $origin…")) }
+        val nc = nostrConnect ?: return
+        nostrConnect = null
+        acceptNostrConnect(nc, ui.value.connect?.origin ?: "a site", place, lists, dms, if (connectPasted) "paste" else "scan")
+    }
+    private fun acceptNostrConnect(nc: NostrConnectCode, origin: String, place: String?, lists: Boolean, dms: Boolean, how: String) {
+        useCode(nc.client)
+        ui.update { it.copy(error = null, connect = Connect(origin, Connect.Stage.WORKING, "Telling $origin…")) }
         work.execute {
-            try { place?.let { childFor(it) }; sites.acceptNostrConnect(client, relays, secret, origin, place, lists, dms, if (connectPasted) "paste" else "scan", nostrConnectDevice); nostrConnect = null; finishConnect(origin, Outcome.DELIVERED, place != null); held?.let { pointerCheck(it) } }
-            catch (e: Exception) { nostrConnect = null; failConnect(origin, why(e)) }
+            try { place?.let { childFor(it) }; sites.acceptNostrConnect(nc.client, nc.relays, nc.secret, origin, place, lists, dms, how, nc.device); finishConnect(origin, Outcome.DELIVERED, place != null); held?.let { pointerCheck(it) } }
+            catch (e: Exception) { failConnect(origin, why(e)) }
         }
+    }
+
+    /**
+     * A site signing in from the in-app browser, which already asked you (its own sheet): the nostrconnect [code] its
+     * page showed, with the WebView's verified origin as the code's `url`. Straight to the sign-in, with no card of its
+     * own to answer. [pick] "new": a site new to this account gets an account of its own; otherwise the main account
+     * (SiteChoice). [lists], [dms]: the two switches the browser's sheet had.
+     */
+    fun connectSite(code: String, pick: String?, lists: Boolean, dms: Boolean) {
+        val (nc, wrong) = readNostrConnect(code.trim())
+        if (nc == null) return ui.update { it.copy(error = wrong) }
+        acceptNostrConnect(nc, nc.site, placeFor(siteChoice(nc.url, SiteChoice.marked(code)), pick), lists, dms, "scan")
     }
 
     /** Log a browser in to the box's page, from the code that page shows. Fingerprint. */
@@ -1381,7 +1421,7 @@ class Signer(private val context: Context, val slot: String = "0") {
     fun removeSite(site: Site) {
         val app = appByPk(site.pk)
         val grant = app?.let(::grantOf) ?: sites.sites().firstOrNull { it.key == site.pk }?.grant
-        if (app != null) apps.edit().remove(app.pkg).apply() else sites.signOut(site.pk)
+        if (app != null) { apps.edit().remove(app.pkg).apply(); Nip55Guard.forget(context, app.pkg) } else sites.signOut(site.pk)
         // Revoked at the box too, so it sticks whichever device let it in. An older box has no such list.
         held?.let { h -> if (grant != null) { rememberRevoked(listOf(grant)); work.execute { try { Device.revoke(me(), h, grant, send(h)) } catch (_: Exception) { }; grantsChanged() } } }
         // Access has ended: what it could read with goes now, not when the screen does.
@@ -1480,35 +1520,64 @@ class Signer(private val context: Context, val slot: String = "0") {
         return Policy.privateQuestion(ev.kind, before, after)
     }
 
-    private fun signNow(ev: Event, grant: String? = null, tapped: Boolean = false, asChild: Child? = null, fingerprint: String? = null, prev: Event? = null): Event {
-        if (held == null) {
-            if (fingerprint != null && me().chip != null) try { Chip.sign(context, slot, Asking.question(fingerprint), env.random(32), Asking.SIGNATURE) } catch (e: KeykinException) { throw IllegalStateException(why(e)) }
-            val k = localKey() ?: error("$appName isn't set up yet")
-            if (asChild != null) {
-                // Tier 1 as a child: the key moved by the tweak, for this one signature, then wiped. Never kept or shown.
-                val s = try { Children.localSecret(k, Children.tweakOf(asChild.t)) } finally { k.fill(0) }
-                try {
-                    if (cc.aaro.qrst.core.publicKeyHex(s) != asChild.npub) throw KeykinException("wrong_account")
-                    return Event.sign(asChild.npub, ev.createdAt, ev.kind, ev.tags, ev.content, s, env)
-                } finally { s.fill(0) }
-            }
-            try { return Event.sign(cc.aaro.qrst.core.publicKeyHex(k), ev.createdAt, ev.kind, ev.tags, ev.content, k, env) } finally { k.fill(0) }
+    /**
+     * Signed with the whole key on this phone: tier 1, or a box account whose box is away while the whole key is still
+     * kept here ([BoxDown]). [fingerprint]: the words of the plain fingerprint prompt (level 2), when one is still to come.
+     */
+    private fun signWhole(ev: Event, asChild: Child?, fingerprint: String?): Event {
+        if (fingerprint != null && me().chip != null) try { Chip.sign(context, slot, Asking.question(fingerprint), env.random(32), Asking.SIGNATURE) } catch (e: KeykinException) { throw IllegalStateException(why(e)) }
+        val k = localKey() ?: error("$appName isn't set up yet")
+        if (asChild != null) {
+            // As a child: the key moved by the tweak, for this one signature, then wiped. Never kept or shown.
+            val s = try { Children.localSecret(k, Children.tweakOf(asChild.t)) } finally { k.fill(0) }
+            try {
+                if (cc.aaro.qrst.core.publicKeyHex(s) != asChild.npub) throw KeykinException("wrong_account")
+                return Event.sign(asChild.npub, ev.createdAt, ev.kind, ev.tags, ev.content, s, env)
+            } finally { s.fill(0) }
         }
-        val h = held ?: error("$appName isn't set up yet")
+        try { return Event.sign(cc.aaro.qrst.core.publicKeyHex(k), ev.createdAt, ev.kind, ev.tags, ev.content, k, env) } finally { k.fill(0) }
+    }
+
+    /**
+     * [f], to stand in for the box when it can't be reached ([BoxDown]): only while this phone still keeps the whole key
+     * of this very account. A site or app the box revoked stays refused. Null when there is no whole key here.
+     */
+    private fun <T> wholeKeyOr(grant: String?, f: () -> T): (() -> T)? {
+        val h = held ?: return null
+        val k = localKey() ?: return null
+        val pub = try { cc.aaro.qrst.core.publicKeyHex(k) } finally { k.fill(0) }
+        if (pub != h.npub) return null
+        return { if (grant != null && grant in revokedGrants()) throw Revoked(); f() }
+    }
+    @Volatile private var awaySaid = 0L
+    /** The whole key stood in for the box: the box shows as away, and the log says so (once a minute at most). */
+    private fun boxAway(e: Throwable) {
+        ui.update { it.copy(relaysUp = 0) }
+        val now = System.currentTimeMillis()
+        if (now - awaySaid > 60_000) { awaySaid = now; ErrorLog.record("signer", e, "slot" to slot, "done" to "with the whole key on this phone, the box away") }
+    }
+
+    private fun signNow(ev: Event, grant: String? = null, tapped: Boolean = false, asChild: Child? = null, fingerprint: String? = null, prev: Event? = null): Event {
+        val h = held ?: return signWhole(ev, asChild, fingerprint)
         // The box decides what is hard to undo and wants to hear that you said Yes (`tapped`). What this phone itself
         // signs to put something back (an undo, a repost) or at your own word is always that. Its `needs_tap`, with the
         // question in its own words, goes up to [BoxAsk], which asks you and sends this again; so does its
         // `needs_fingerprint` with words (level 2), sent again with the fingerprint. A phone with no chip key sends
         // none; the box then says `no_chip_key`, said below in plain words.
         // The prompt asks the same question as the card before it, with a line of its own for a signature.
-        val finger = fingerprint?.takeIf { me().chip != null }?.let { fp(Asking.question(it), Asking.SIGNATURE) }
-        val j = try { synchronized(boxLock) { Device.sign(me(), h, ev.kind, ev.content, ev.tags, ev.createdAt, send(h), grant, tapped, asChild, finger, prev?.takeIf { asChild == null && it.sig.isNotEmpty() }?.let { JSONObject(it.toJson()) }) } }
-            catch (e: KeykinException) {
-                if (e.code == "needs_tap" || (e.code == "needs_fingerprint" && e.why != null)) throw e
-                if (e.code == "revoked" && grant != null) { dropRevoked(setOf(grant)); throw Revoked() }
-                blockedHere(e); if (e.code == "no_box") ui.update { it.copy(relaysUp = 0) }; throw IllegalStateException(why(e))
-            }
-        return Event.fromMap(Json.parse(j.toString())) ?: error("bad event from the box")
+        // With the box away and the whole key kept here, this phone signs alone; a fingerprint already given isn't asked again.
+        var fingered = false
+        val finger: cc.aaro.keykin.core.Fingerprint? = fingerprint?.takeIf { me().chip != null }?.let { fp(Asking.question(it), Asking.SIGNATURE) }?.let { f -> { b -> f(b).also { fingered = true } } }
+        return try {
+            BoxDown.orWhole({
+                val j = synchronized(boxLock) { Device.sign(me(), h, ev.kind, ev.content, ev.tags, ev.createdAt, send(h), grant, tapped, asChild, finger, prev?.takeIf { asChild == null && it.sig.isNotEmpty() }?.let { JSONObject(it.toJson()) }) }
+                Event.fromMap(Json.parse(j.toString())) ?: error("bad event from the box")
+            }, { wholeKeyOr(grant) { signWhole(ev, asChild, fingerprint?.takeIf { !fingered }) } }, ::boxAway)
+        } catch (e: KeykinException) {
+            if (e.code == "needs_tap" || (e.code == "needs_fingerprint" && e.why != null)) throw e
+            if (e.code == "revoked" && grant != null) { dropRevoked(setOf(grant)); throw Revoked() }
+            blockedHere(e); if (e.code == "no_box") ui.update { it.copy(relaysUp = 0) }; throw IllegalStateException(why(e))
+        }
     }
 
     /**
@@ -1610,29 +1679,32 @@ class Signer(private val context: Context, val slot: String = "0") {
         // Kept per grant: a revoked site or app must not ride on a secret made for another. And per child.
         val slot = (grant ?: "") + ":" + (asChild?.npub?.let { "$it:" } ?: "") + peer
         if (keep) sharedXs[slot]?.let { return it.copyOf() }
-        val sharedXs = if (keep) sharedXs else Kept()
-        if (held == null) {
-            val k = localKey() ?: error("$appName isn't set up yet")
-            if (asChild == null) try { return cc.aaro.keykin.core.Secp.ecdhX(k, peer).also { sharedXs[slot] = it.copyOf() } } finally { k.fill(0) }
-            // Tier 1 as a child: the key moved by the tweak for this one moment, then wiped.
-            val s = try { Children.localSecret(k, Children.tweakOf(asChild.t)) } finally { k.fill(0) }
-            try { return cc.aaro.keykin.core.Secp.ecdhX(s, peer).also { sharedXs[slot] = it.copyOf() } } finally { s.fill(0) }
+        val h = held
+        val x = if (h == null) wholeX(peer, asChild) else try {
+            BoxDown.orWhole({ synchronized(boxLock) { Device.sharedX(me(), h, peer, send(h), grant, asChild) } }, { wholeKeyOr(grant) { wholeX(peer, asChild) } }, ::boxAway)
+        } catch (e: KeykinException) {
+            if (e.code == "revoked" && grant != null) { dropRevoked(setOf(grant)); throw Revoked() }
+            blockedHere(e); if (e.code == "no_box") ui.update { it.copy(relaysUp = 0) }; throw IllegalStateException(why(e))
         }
-        val h = held ?: error("$appName isn't set up yet")
-        val x = try { synchronized(boxLock) { Device.sharedX(me(), h, peer, send(h), grant, asChild) } }
-            catch (e: KeykinException) {
-                if (e.code == "revoked" && grant != null) { dropRevoked(setOf(grant)); throw Revoked() }
-                blockedHere(e); throw IllegalStateException(why(e))
-            }
-        sharedXs[slot] = x.copyOf()
+        if (keep) sharedXs[slot] = x.copyOf()
         return x
     }
+    /** The same x from the whole key on this phone (as a child: the key moved by the tweak for this one moment, then wiped). */
+    private fun wholeX(peer: String, asChild: Child?): ByteArray {
+        val k = localKey() ?: error("$appName isn't set up yet")
+        if (asChild == null) try { return cc.aaro.keykin.core.Secp.ecdhX(k, peer) } finally { k.fill(0) }
+        val s = try { Children.localSecret(k, Children.tweakOf(asChild.t)) } finally { k.fill(0) }
+        try { return cc.aaro.keykin.core.Secp.ecdhX(s, peer) } finally { s.fill(0) }
+    }
+    // sharedX hands back a copy of its own: each of these wipes it, and the key made from it, once used.
     private fun nip44With(peer: String, text: String, encrypt: Boolean, grant: String? = null, asChild: Child? = null): String {
-        val key = cc.aaro.keykin.core.Nip44.conversationKey(sharedX(peer, grant, asChild))
-        return if (encrypt) cc.aaro.keykin.core.Nip44.encrypt(text, key) else cc.aaro.keykin.core.Nip44.decrypt(text, key)
+        val x = sharedX(peer, grant, asChild)
+        val key = try { cc.aaro.keykin.core.Nip44.conversationKey(x) } finally { x.fill(0) }
+        try { return if (encrypt) cc.aaro.keykin.core.Nip44.encrypt(text, key) else cc.aaro.keykin.core.Nip44.decrypt(text, key) } finally { key.fill(0) }
     }
     private fun nip04With(peer: String, text: String, encrypt: Boolean, grant: String? = null, asChild: Child? = null): String {
-        val key = SecretKeySpec(sharedX(peer, grant, asChild), "AES")
+        val x = sharedX(peer, grant, asChild)
+        val key = try { SecretKeySpec(x, "AES") } finally { x.fill(0) }
         val c = Cipher.getInstance("AES/CBC/PKCS5Padding")
         val b64 = Base64.getEncoder()
         if (encrypt) {
@@ -1720,7 +1792,8 @@ class Signer(private val context: Context, val slot: String = "0") {
             val k = localKey() ?: error("$appName isn't set up yet")
             try { return Children.local(k, place) } finally { k.fill(0) }
         }
-        return try { synchronized(boxLock) { Device.makeChild(me(), h, place, send(h)) } }
+        // The whole key kept here makes the same child, so a box that is away doesn't stop it.
+        return try { BoxDown.orWhole({ synchronized(boxLock) { Device.makeChild(me(), h, place, send(h)) } }, { wholeKeyOr(null) { localKey()!!.let { k -> try { Children.local(k, place) } finally { k.fill(0) } } } }, ::boxAway) }
             catch (e: KeykinException) { blockedHere(e); throw IllegalStateException(why(e)) }
     }
 
@@ -1982,8 +2055,8 @@ class Signer(private val context: Context, val slot: String = "0") {
     @Volatile private var checkedAt = 0L
     /**
      * Ask your relays (and two profile indexes) for the newest of each of your lists, and pass each through [seen]. Every
-     * 30 minutes while the signer runs, and when the app opens. This process's own small client, as [publish] is: the
-     * app's reader stays out of the signer. Blocks for a few seconds at most; nothing found offline is nothing said.
+     * 30 minutes while the signer runs, and when the app opens. This process's own small client (net.Relays), as [publish]
+     * is: the app's reader stays out of the signer. Blocks for a few seconds at most; nothing found offline is nothing said.
      */
     fun checkLists() {
         val pub = accountHex() ?: return
@@ -2050,7 +2123,7 @@ class Signer(private val context: Context, val slot: String = "0") {
             val ev = signChecked(Event(c.npub, Clock.now(), 21236, listOf(listOf("p", member), listOf("relay", home)), "").withId(), appName, approved = false, mayAsk = false, asChild = c)
             @Suppress("UNCHECKED_CAST") return Json.parse(ev.toJson()) as Map<String, Any?>
         }
-        val http = okhttp3.OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
+        val http = cc.aaro.cosign.net.Relays.client.newBuilder().readTimeout(20, TimeUnit.SECONDS).build()   // the shared client's threads and connections
         // Offline throws (so the day's try is made again later); a relay that answers with something else is no home.
         override fun info(home: String): Map<*, *>? =
             http.newCall(okhttp3.Request.Builder().url(home).header("Accept", "application/nostr+json").build()).execute().use { r ->
@@ -2074,56 +2147,21 @@ class Signer(private val context: Context, val slot: String = "0") {
         }
     }
 
-    /** One REQ to each of [relays], until each says it has sent all (or a few seconds pass): every event that came. */
     /** [query], relay by relay: what each relay that answered (sent EOSE) had. A relay missing from the map didn't answer. */
     private fun queryEach(relays: List<String>, filter: String): Map<String, List<Event>> {
         val per = ConcurrentHashMap<String, List<Event>>()
         query(relays, filter, perRelay = per)
         return per.toMap()
     }
-    private fun query(relays: List<String>, filter: String, seconds: Long = 6, perRelay: ConcurrentHashMap<String, List<Event>>? = null): List<Event> {
-        val http = okhttp3.OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).build()
-        val got = ConcurrentHashMap<String, Event>()
-        val done = java.util.concurrent.CountDownLatch(relays.size)
-        for (url in relays) try {
-            val over = java.util.concurrent.atomic.AtomicBoolean(false)
-            val mine = java.util.Collections.synchronizedList(mutableListOf<Event>())
-            fun finish(ws: okhttp3.WebSocket?) { if (over.compareAndSet(false, true)) { done.countDown(); ws?.close(1000, null) } }
-            http.newWebSocket(okhttp3.Request.Builder().url(url).build(), object : okhttp3.WebSocketListener() {
-                override fun onOpen(ws: okhttp3.WebSocket, response: okhttp3.Response) { ws.send("[\"REQ\",\"lists\",$filter]") }
-                override fun onMessage(ws: okhttp3.WebSocket, text: String) {
-                    val m = try { Json.parse(text) as? List<*> } catch (_: Exception) { null } ?: return
-                    when (m.getOrNull(0)) {
-                        "EVENT" -> Event.fromMap(m.getOrNull(2))?.let { got.putIfAbsent(it.id, it); mine.add(it) }
-                        "EOSE" -> { perRelay?.put(url, mine.toList()); finish(ws) }
-                        "CLOSED" -> finish(ws)
-                    }
-                }
-                override fun onFailure(ws: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) { if (debuggable && !over.get()) android.util.Log.i("Keykin", "query $url failed: $t"); finish(null) }
-                override fun onClosed(ws: okhttp3.WebSocket, code: Int, reason: String) = finish(null)
-            })
-        } catch (_: Exception) { done.countDown() }
-        done.await(seconds, TimeUnit.SECONDS)
-        http.dispatcher.cancelAll(); http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll()
-        return got.values.toList()
-    }
+    /** One REQ to each of [relays], until each says it has sent all (or a few seconds pass): every event that came. */
+    private fun query(relays: List<String>, filter: String, seconds: Long = 6, perRelay: ConcurrentHashMap<String, List<Event>>? = null): List<Event> =
+        cc.aaro.cosign.net.Relays.query(relays, filter, seconds, perRelay, if (debuggable) { m -> android.util.Log.i("Keykin", m) } else null)
 
     /** Debug builds pointed at a test's own relays: nothing goes to or comes from the public ones. */
     private fun testingRelays() = debuggable && context.getSharedPreferences("keykin", 0).getString("signer-relays", null) != null
     /** Where this account's own events go: its write relays if this phone has seen its relay list, else a few well-known ones. */
     private fun writeRelays(): List<String> = (if (debuggable) context.getSharedPreferences("keykin", 0).getString("signer-relays", null)?.split(',')?.filter { it.isNotBlank() } else null) ?: lists.latest("10002")?.tags?.filter { it.size > 1 && it[0] == "r" && (it.size < 3 || it[2] == "write") }?.map { it[1] }?.take(6)?.ifEmpty { null } ?: DEFAULT_RELAYS
-    private fun publish(e: Event, relays: List<String> = writeRelays()) {
-        val http = okhttp3.OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).build()
-        val done = java.util.concurrent.CountDownLatch(1)
-        for (url in relays) try {
-            http.newWebSocket(okhttp3.Request.Builder().url(url).build(), object : okhttp3.WebSocketListener() {
-                override fun onOpen(ws: okhttp3.WebSocket, response: okhttp3.Response) { ws.send("[\"EVENT\",${e.toJson()}]") }
-                override fun onMessage(ws: okhttp3.WebSocket, text: String) { if (text.startsWith("[\"OK\"")) { done.countDown(); ws.close(1000, null) } }
-            })
-        } catch (_: Exception) { }
-        done.await(6, TimeUnit.SECONDS)
-        timer.schedule({ http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll() }, 10, TimeUnit.SECONDS)
-    }
+    private fun publish(e: Event, relays: List<String> = writeRelays()) = cc.aaro.cosign.net.Relays.publish(e, relays)
 
     /**
      * Put a list back as it was before a change: the version it replaced, signed again as the newest (a list keeps only
@@ -2215,14 +2253,6 @@ class Signer(private val context: Context, val slot: String = "0") {
             } catch (e: Exception) { ui.update { it.copy(error = "Couldn't take that back: ${why(e)}") } }
         }
     }
-
-    // --- Kept for the screens and services that still call them; nothing in Keykin v2 feeds them ----
-
-    fun decideBatch(batch: String, approve: Boolean) {}
-    fun cancelDeletion(batch: String) {}
-    fun removeFuture(f: Future) {}
-    /** ntfy woke the old servers' approvals. Nothing sends one now: the service keeps this phone listening. */
-    fun setPushEndpoint(url: String?) {}
 
     private fun note(text: String, kind: String = "info") {
         ui.update { it.copy(log = (listOf(Line(System.currentTimeMillis(), text, kind)) + it.log).take(60)) }

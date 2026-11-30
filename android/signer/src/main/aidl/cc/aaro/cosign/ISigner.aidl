@@ -5,7 +5,7 @@ import cc.aaro.cosign.ISignerClient;
 /**
  * The signer process, as the main process sees it (SignerService). Everything that goes in
  * is a slot, a word or a string; everything that comes out is a result or public state.
- * No call hands back a share, a secret key or a paper backup's code.
+ * No call hands back a share, or a secret key.
  */
 interface ISigner {
     /** Send [client] every account's state now, and again whenever it changes. */

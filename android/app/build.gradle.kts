@@ -73,7 +73,6 @@ dependencies {
     implementation("androidx.print:print:1.0.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    implementation("org.unifiedpush.android:connector:3.0.10")
     implementation("fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.19.0")
     // Videos in notes, as Wisp plays them: the player, HLS, its stock controls (media3-ui), fetched with our OkHttp.
     implementation("androidx.media3:media3-exoplayer:1.5.1")

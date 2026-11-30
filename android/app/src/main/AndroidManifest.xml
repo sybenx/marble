@@ -147,12 +147,15 @@
 
         <!-- Android signer (NIP-55): apps on this phone sign through Cosign. The activity asks
              you when it must (connecting, something destructive, first use of messages);
-             the library's provider answers everything else in the background. -->
+             the library's provider answers everything else in the background.
+             configChanges: turning the phone or switching dark mode keeps the sheet and the requests it holds
+             (the theme follows dark mode live). -->
         <activity
             android:name=".Nip55Activity"
             android:process=":signer"
             android:exported="true"
             android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation|density|fontScale|locale|layoutDirection"
             android:excludeFromRecents="true"
             android:theme="@style/Theme.Cosign.Sheet">
             <intent-filter>
@@ -193,13 +196,6 @@
         <!-- Save, in a page Marble opened: the browser sends the page's address here. -->
         <receiver android:name=".SavePageReceiver" android:exported="false" />
         <receiver android:name=".DecisionReceiver" android:process=":signer" android:exported="false" />
-
-        <!-- ntfy (or any UnifiedPush distributor) wakes the app when an approval is waiting. -->
-        <service android:name=".Push" android:process=":signer" android:exported="false">
-            <intent-filter>
-                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
-            </intent-filter>
-        </service>
 
         <receiver android:name=".BootReceiver" android:process=":signer" android:exported="false">
             <intent-filter>

@@ -23,10 +23,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import cc.aaro.cosign.ui.App
 import cc.aaro.cosign.ui.CosignTheme
-import org.unifiedpush.android.connector.UnifiedPush
 
 class MainActivity : ComponentActivity() {
-    /** A sign-in that came by a link from another app (a browser, the extension): when it's over, go back there. */
+    /** A sign-in that came by a link from another app (a browser, say): when it's over, go back there. */
     private var backToCaller = false
     /** When a link last brought a code: the sign-in it starts shows up a moment later, from the signer. */
     private var linkAt = 0L
@@ -76,8 +75,6 @@ class MainActivity : ComponentActivity() {
                         CosignService.start(this@MainActivity)
                         // Changes to your lists made in another app or device since last time (the signer also looks every 30 minutes).
                         phone.checkLists()
-                        // ntfy, if it's installed. Without it, approvals reach you while Cosign is running.
-                        UnifiedPush.tryUseCurrentOrDefaultDistributor(this@MainActivity) { ok -> if (ok) UnifiedPush.register(this@MainActivity) }
                     }
                 }
                 // Connected, cancelled or failed and closed: the sign-in sheet is gone. If a link
@@ -239,7 +236,7 @@ class MainActivity : ComponentActivity() {
             // A test's own relay for one-code sign-ins (--es arg ws://127.0.0.1:7777), and its own login page for "Use my name".
             "qrstRelays" -> p.testQrstRelays(intent.getStringExtra("arg") ?: ""); "marbleWeb" -> p.testMarbleWeb(intent.getStringExtra("arg") ?: "")
             "accept" -> p.accept(intent.getStringExtra("arg"), intent.getStringExtra("arg2")); "startJoin" -> p.startJoin(); "confirmAddDevice" -> p.confirmAddDevice(); "confirmConnect" -> p.confirmConnect(intent.getStringExtra("arg"))
-            "digits" -> p.digits(true); "cycle" -> p.cycle(); "formKey" -> p.takeOutViaServers(); "bunker" -> p.makeBunker(intent.getStringExtra("arg")); "leave" -> p.leave()
+            "digits" -> p.digits(true); "cycle" -> p.cycle(); "formKey" -> p.showWholeKey(); "bunker" -> p.makeBunker(intent.getStringExtra("arg")); "leave" -> p.leave()
             "confirmReportLost" -> p.confirmReportLost(); "refresh" -> p.refresh()
             "reportLost" -> p.ui.value.member?.group?.members?.firstOrNull { it.name == intent.getStringExtra("arg") }?.let(p::askReportLost)
             "unblock" -> p.ui.value.member?.group?.members?.firstOrNull { it.name == intent.getStringExtra("arg") }?.let(p::unblock)
@@ -279,8 +276,6 @@ class MainActivity : ComponentActivity() {
         } } }
         // A relay of the test's own (a local one, say) for the home screen to read from too.
         intent?.getStringExtra("relay")?.let { cc.aaro.cosign.Sources.extra.value = it.split(',').filter(String::isNotBlank) }
-        // Stand-in videos from "Tube" in Discover, until its endpoint is live (--es places fake).
-        if (intent?.getStringExtra("places") == "fake") Places.fake = true
         // Open someone's profile (--es profile <hex key>), for timing how fast one opens.
         intent?.getStringExtra("profile")?.let { cc.aaro.cosign.ui.DebugOpen.profile.value = it }
         // A screen, opened for a test (--es open marble|stories|menu|account:<page>|rename|changes|archive|compose…; see DebugOpen.screen).

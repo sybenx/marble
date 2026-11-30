@@ -146,7 +146,6 @@ import cc.aaro.cosign.Notice
 import cc.aaro.cosign.People
 import cc.aaro.cosign.Person
 import cc.aaro.cosign.Phone
-import cc.aaro.cosign.PlaceCard
 import cc.aaro.cosign.TopicCard
 import cc.aaro.cosign.TopicFeeds
 import cc.aaro.cosign.Pick
@@ -582,7 +581,7 @@ private fun PictureSheet(phone: Phone, ui: Ui, social: Social, person: Person?, 
             val accounts = CosignApp.instance.accounts
             for (p in accounts.all.filter { it.isMember && it.ui.value.member?.group?.groupX != me }) androidx.compose.runtime.key(p.slot) {
                 val u by p.ui.collectAsState()
-                val n = u.asks.size + u.batchAsks.size
+                val n = u.asks.size
                 MenuItem("Switch to ${p.label}", count = if (n > 0) "$n waiting" else null, amber = n > 0, arrow = false) { go { accounts.show(p.slot) } }
             }
             MenuItem("Your accounts on this phone", note = "Switch, or add another") { go { KeysWanted.value = true } }
@@ -616,18 +615,6 @@ private class FollowingPlace {
 
 /** Which list Notes opens on: "saved" (your notes) or "done". */
 private val LaterTab = kotlinx.coroutines.flow.MutableStateFlow("saved")
-
-/** The button under home's box: Notes. */
-@Composable
-private fun HomePill(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) = Row(
-    Modifier.clip(RoundedCornerShape(18.dp)).background(Vault.Surface).border(1.dp, Vault.Edge, RoundedCornerShape(18.dp))
-        .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-) {
-    Icon(icon, null, tint = Vault.Muted, modifier = Modifier.size(16.dp))
-    Spacer(Modifier.width(7.dp))
-    Text(label, color = Vault.Text, style = MaterialTheme.typography.labelLarge)
-}
 
 /** Which pane is which. The left one is the web apps (Reader or Edition while chosen in Account › Advanced). */
 private const val PANE_WEB = 0
@@ -1925,13 +1912,12 @@ private fun openInBrowser(context: android.content.Context, url: String, item: S
 private fun NeedsYou(phone: Phone, ui: Ui, social: Social, onMore: () -> Unit) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     // (No ticking seconds on home: the card goes when it's answered or runs out.)
-    val counting = ui.asks.isNotEmpty() || ui.batchAsks.isNotEmpty() || ui.deleting.isNotEmpty()
-    if (counting) LaunchedEffect(Unit) { while (true) { delay(15_000); now = System.currentTimeMillis() } }
+    if (ui.asks.isNotEmpty()) LaunchedEffect(Unit) { while (true) { delay(15_000); now = System.currentTimeMillis() } }
     // Home is interrupted only by approvals, an Undo and recovery (home-rules.md "Interrupt"); the rest live in Approvals.
-    val cards = needs(phone, ui).filter { it !is Need.Paper && it !is Need.Future }
+    val cards = needs(phone, ui).filter { it !is Need.SecondDevice }
     // Another key of yours with something waiting.
     val others = CosignApp.instance.accounts.all.filter { it !== phone }.map { it to it.ui.collectAsState().value }
-        .filter { (_, u) -> u.asks.isNotEmpty() || u.batchAsks.isNotEmpty() }
+        .filter { (_, u) -> u.asks.isNotEmpty() }
     if (cards.isEmpty() && others.isEmpty()) return
     Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
         cards.firstOrNull()?.let { NeedCard(it, phone, now) }
@@ -1942,33 +1928,24 @@ private fun NeedsYou(phone: Phone, ui: Ui, social: Social, onMore: () -> Unit) {
     }
 }
 
-/** What Waiting for you lists (and the picture menu counts): all that needs you but the paper backup's card. */
-private fun waiting(phone: Phone, ui: Ui) = needs(phone, ui).filter { it !is Need.Paper }
+/** What Waiting for you lists (and the picture menu counts): all that needs you but the second-device nudge. */
+private fun waiting(phone: Phone, ui: Ui) = needs(phone, ui).filter { it !is Need.SecondDevice }
 
 /** What needs you, most pressing first. */
 private sealed class Need {
     data class Approve(val ask: cc.aaro.cosign.Ask) : Need()
-    data class Batch(val b: cc.aaro.cosign.BatchAsk) : Need()
-    data class Deleting(val d: cc.aaro.cosign.Deleting) : Need()
-    data class Future(val f: cc.aaro.cosign.Future) : Need()
-    data object Paper : Need()
+    data object SecondDevice : Need()
 }
 
 private fun needs(phone: Phone, ui: Ui): List<Need> = buildList {
     ui.asks.forEach { add(Need.Approve(it)) }
-    ui.batchAsks.forEach { add(Need.Batch(it)) }
-    ui.deleting.forEach { add(Need.Deleting(it)) }
-    ui.future.forEach { add(Need.Future(it)) }
-    if (phone.needsPaper) add(Need.Paper)
+    if (phone.needsSecondDevice) add(Need.SecondDevice)
 }
 
 @Composable
 private fun NeedCard(n: Need, phone: Phone, now: Long) = when (n) {
     is Need.Approve -> AskCard(n.ask, now, quiet = true, onSwitch = { phone.decideSwitch(n.ask.id) }) { approve -> phone.decide(n.ask.id, approve) }
-    is Need.Batch -> BatchCard(n.b, now, quiet = true) { approve -> phone.decideBatch(n.b.batch, approve) }
-    is Need.Deleting -> DeletingCard(n.d, now, quiet = true) { phone.cancelDeletion(n.d.batch) }
-    is Need.Future -> FutureCard(n.f) { phone.removeFuture(n.f) }
-    Need.Paper -> PaperCard(phone)
+    Need.SecondDevice -> SecondDeviceCard(phone)
 }
 
 // --- Notes -------------------------------------------------------------------------------
@@ -4321,9 +4298,9 @@ private fun BellScreen(phone: Phone, ui: Ui, social: Social, nav: Nav) = Column(
     LaunchedEffect(Unit) { social.loadNotices(force = true) }
     LaunchedEffect(notices.at) { if (notices.at != 0L) social.markSeen() }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    if (ui.asks.isNotEmpty() || ui.batchAsks.isNotEmpty() || ui.deleting.isNotEmpty()) LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
+    if (ui.asks.isNotEmpty()) LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
     // Home is interrupted only by approvals, an Undo and recovery (home-rules.md "Interrupt"); the rest live in Approvals.
-    val cards = needs(phone, ui).filter { it !is Need.Paper && it !is Need.Future }
+    val cards = needs(phone, ui).filter { it !is Need.SecondDevice }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         // What's waiting for your key has its own screen now (Approvals): one line to it here.
         if (cards.isNotEmpty()) item(key = "ch") {
@@ -4922,8 +4899,7 @@ private fun TrialQuestion() = Column(Modifier.padding(horizontal = 16.dp, vertic
 }
 
 /**
- * Approvals: everything waiting for your key (requests to sign, a deletion you can still undo, recovery, a device
- * joining, the paper backup), each with what it needs from you. Reached from home's "more waiting" and from the bell.
+ * Approvals: everything waiting for your key (requests to sign, a device * joining, the paper backup), each with what it needs from you. Reached from home's "more waiting" and from the bell.
  */
 @Composable
 private fun ApprovalsScreen(phone: Phone, ui: Ui, social: Social, nav: Nav) = Column(Modifier.fillMaxSize().safeDrawingPadding()) {

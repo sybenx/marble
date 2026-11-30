@@ -7,87 +7,65 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * One WebSocket per relay, one subscription, reconnect every 5 s when a relay
- * drops. Events are verified and deduplicated before anyone sees them.
+ * The signer process's own small relay client: one REQ answered, or one event sent, then the sockets close. Your lists,
+ * the login-page pointer, Undo. One OkHttp client for all of it, so its threads and connections are shared and kept,
+ * not made again for every call. The app's reader stays out of the signer.
  */
-class Relays(
-    private val urls: List<String>,
-    private val onEvent: (Event) -> Unit,
-    private val onChange: () -> Unit = {},
-) {
-    private val client = OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).connectTimeout(10, TimeUnit.SECONDS).build()
-    private val sockets = ConcurrentHashMap<String, WebSocket>()
-    private val open = ConcurrentHashMap.newKeySet<String>()
-    private val seen = Collections.synchronizedSet(LinkedHashSet<String>())
-    private val timer = Executors.newSingleThreadScheduledExecutor()
-    @Volatile private var filter: Map<String, Any> = emptyMap()
-    @Volatile private var stored: Map<String, Any>? = null
-    @Volatile private var stopped = false
+object Relays {
+    /** Also for the signer's plain HTTP to relays (NIP-11, NIP-86): the same threads and connections. */
+    val client: OkHttpClient = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).build()
+    private val later = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "relays-close").apply { isDaemon = true } }
 
-    fun start(filter: Map<String, Any>) {
-        this.filter = filter
-        stopped = false
-        urls.forEach(::connect)
-    }
-
-    fun stop() {
-        stopped = true
-        sockets.values.forEach { it.close(1000, null) }
-        sockets.clear(); open.clear()
-        onChange()
-    }
-
-    fun up(): Int = open.size
-
-    /** Also ask for these in full, stored ones included (your lists), now and after every reconnect. */
-    fun watch(stored: Map<String, Any>) {
-        this.stored = stored
-        val frame = Json.stringify(listOf("REQ", "lists", stored))
-        for (url in open) sockets[url]?.send(frame)
-    }
-
-    fun publish(e: Event) {
-        val frame = Json.stringify(listOf("EVENT", e.toMap()))
-        for (url in open) sockets[url]?.send(frame)
-    }
-
-    private fun connect(url: String) {
-        if (stopped) return
-        val ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                open.add(url); onChange()
-                // Member traffic is live; ask only for the last minute.
-                val f = filter + ("since" to System.currentTimeMillis() / 1000 - 60)
-                webSocket.send(Json.stringify(listOf("REQ", "cosign", f)))
-                stored?.let { webSocket.send(Json.stringify(listOf("REQ", "lists", it))) }
-            }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                val msg = Json.parse(text) as? List<*> ?: return
-                if (msg.getOrNull(0) != "EVENT") return
-                val e = Event.fromMap(msg.getOrNull(2)) ?: return
-                synchronized(seen) {
-                    if (!seen.add(e.id)) return
-                    if (seen.size > 4000) { val iter = seen.iterator(); repeat(2000) { iter.next(); iter.remove() } }
+    /**
+     * One REQ ([filter], JSON) to each of [relays], until each says it has sent all (or [seconds] pass): every event that
+     * came, once each. [perRelay] gets what each relay that answered (sent EOSE) had. [log] hears a relay that failed.
+     */
+    fun query(relays: List<String>, filter: String, seconds: Long = 6, perRelay: MutableMap<String, List<Event>>? = null, log: ((String) -> Unit)? = null): List<Event> {
+        val got = ConcurrentHashMap<String, Event>()
+        val done = CountDownLatch(relays.size)
+        val sockets = mutableListOf<WebSocket>()
+        for (url in relays) try {
+            val over = AtomicBoolean(false)
+            val mine = java.util.Collections.synchronizedList(mutableListOf<Event>())
+            fun finish(ws: WebSocket?) { if (over.compareAndSet(false, true)) { done.countDown(); ws?.close(1000, null) } }
+            sockets += client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+                override fun onOpen(ws: WebSocket, response: Response) { ws.send("[\"REQ\",\"lists\",$filter]") }
+                override fun onMessage(ws: WebSocket, text: String) {
+                    val m = try { Json.parse(text) as? List<*> } catch (_: Exception) { null } ?: return
+                    when (m.getOrNull(0)) {
+                        "EVENT" -> Event.fromMap(m.getOrNull(2))?.let { got.putIfAbsent(it.id, it); mine.add(it) }
+                        "EOSE" -> { perRelay?.put(url, mine.toList()); finish(ws) }
+                        "CLOSED" -> finish(ws)
+                    }
                 }
-                if (!e.verify()) return
-                onEvent(e)
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = dropped(url)
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = dropped(url)
-        })
-        sockets[url] = ws
+                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) { if (!over.get()) log?.invoke("query $url failed: $t"); finish(null) }
+                override fun onClosed(ws: WebSocket, code: Int, reason: String) = finish(null)
+            })
+        } catch (_: Exception) { done.countDown() }
+        done.await(seconds, TimeUnit.SECONDS)
+        // The ones that never answered are let go now; the rest closed themselves.
+        for (ws in sockets) ws.cancel()
+        return got.values.toList()
     }
 
-    private fun dropped(url: String) {
-        open.remove(url); sockets.remove(url); onChange()
-        if (!stopped) timer.schedule({ connect(url) }, 5, TimeUnit.SECONDS)
+    /** Send [e] to each of [relays]. Returns at the first OK, or after 6 seconds; the sockets close 10 seconds on. */
+    fun publish(e: Event, relays: List<String>) {
+        val done = CountDownLatch(1)
+        val sockets = mutableListOf<WebSocket>()
+        for (url in relays) try {
+            sockets += client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+                override fun onOpen(ws: WebSocket, response: Response) { ws.send("[\"EVENT\",${e.toJson()}]") }
+                override fun onMessage(ws: WebSocket, text: String) { if (text.startsWith("[\"OK\"")) { done.countDown(); ws.close(1000, null) } }
+            })
+        } catch (_: Exception) { }
+        done.await(6, TimeUnit.SECONDS)
+        later.schedule({ for (ws in sockets) ws.cancel() }, 10, TimeUnit.SECONDS)
     }
 }

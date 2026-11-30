@@ -38,14 +38,11 @@ data class Change(val id: String, val text: String, val by: String, val at: Long
                   val outside: Boolean = false,
                   /** For one made somewhere else: when the version Undo puts back was made (seconds). */
                   val since: Long = 0) : java.io.Serializable
-data class Deleting(val batch: String, val by: String, val count: Int, val until: Long) : java.io.Serializable
-data class BatchAsk(val batch: String, val text: String, val by: String, val expiresAt: Long) : java.io.Serializable
 /** Something you deleted through this phone, with the copy it kept. */
 data class Deleted(val id: String, val kind: String, val at: Long, val text: String) : java.io.Serializable
 data class SiteSummary(val pk: String, val origin: String, val total: Int, val counts: Map<String, Int>, val lists: List<String>, val deletable: Int) : java.io.Serializable
 /** A new device's invite, read by this phone: waiting for your fingerprint. */
 data class AddingDevice(val pk: String, val name: String, val relays: List<String> = emptyList()) : java.io.Serializable
-data class Future(val id: String, val text: String) : java.io.Serializable
 data class Connect(val origin: String, val stage: Stage, val message: String? = null,
                    /** Five digits to compare with the site's, when the code was pasted and not scanned. */
                    val digits: String? = null,
@@ -124,9 +121,6 @@ data class Ui(
     val log: List<Line> = emptyList(),
     val sites: List<Site> = emptyList(),
     val changes: List<Change> = emptyList(),
-    val future: List<Future> = emptyList(),
-    val deleting: List<Deleting> = emptyList(),
-    val batchAsks: List<BatchAsk> = emptyList(),
     val deleted: List<Deleted> = emptyList(),
     val summary: SiteSummary? = null,
     val adding: AddingDevice? = null,

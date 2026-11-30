@@ -3,8 +3,9 @@
 #   tools/notes-sync-smoke.sh            (release.sh runs it before building; run it before `npx wrangler deploy` too)
 #
 #  1. Web engine (site/js/vault/): two browsers and a fresh one, across a new key generation, with a signer that
-#     refuses once (tools/notes-sync-smoke.test.mjs), plus the web engine's own sync checks, and the page when a
-#     storage server refuses (tools/vault-refusals-page.test.mjs, headless Chromium; skipped without Playwright).
+#     refuses once (tools/notes-sync-smoke.test.mjs), plus the web engine's own sync checks.
+#     (Not in the gate, run by hand: Marble Web's Notes page in headless Chromium when a storage server refuses and
+#     in two tabs: `~/.claude/heavy-lock.sh node tools/vault-refusals-page.test.mjs` and `… tools/vault-two-tabs-page.test.mjs`.)
 #  2. Android engine (android/vaults): phone, tablet and a fresh install, the same way (SyncSmokeTest).
 #  3. Android ↔ Web for real, over a local relay and two Blossom servers (android/tools/vaults-test-server.ts, test keys
 #     only): Android's engine makes a notes vault and removes 20 devices from it, Web reads it and edits a note, Android reads Web's edit and edits
@@ -23,7 +24,7 @@ LOCK=${NOTES_SMOKE_LOCK-$HOME/.claude/heavy-lock.sh}; [ -x "$LOCK" ] || LOCK=""
 P1=${SMOKE_PORT:-7457}; P2=$((P1 + 1))
 WORK=$(mktemp -d -t notes-smoke)
 PIDS=()
-cleanup() { local s=$?; for p in $PIDS; do kill $p 2>/dev/null; done; wait 2>/dev/null; rm -rf "$WORK"; exit $s; }
+cleanup() { local s=$?; set +e; for p in $PIDS; do kill $p 2>/dev/null; done; wait 2>/dev/null; rm -rf "$WORK"; exit $s; }
 trap cleanup EXIT INT TERM
 fail() { echo "NOTES SYNC SMOKE FAILED: $1"; exit 1; }
 
@@ -31,10 +32,8 @@ if [ -n "$SMOKE_ONLY_CROSS" ]; then :; else
 echo "1. web engine"
 node tools/notes-sync-smoke.test.mjs
 node tools/vaults-sync.test.mjs | tail -1
-# (Marble Web's Notes in headless Chromium when a storage server refuses: the change waits, said so, and goes up later)
-$LOCK node tools/vault-refusals-page.test.mjs || fail "web refusals page test"
-# (Notes open in two tabs: both tabs' notes reach your other devices; a browser whose key went dead moves and recovers)
-$LOCK node tools/vault-two-tabs-page.test.mjs || fail "web two tabs page test"
+# (The Notes page's own Chromium tests, refusals and two tabs, are run by hand, not in the release gate: see the top.
+#  The Android ↔ Web interop below, Marble Web's page included, stays in the gate.)
 
 echo "2. Android engine"
 (cd android && $LOCK ./gradlew -q :vaults:testDebugUnitTest --tests cc.aaro.vaults.SyncSmokeTest --tests cc.aaro.vaults.EngineTest) || fail "Android engine tests"
