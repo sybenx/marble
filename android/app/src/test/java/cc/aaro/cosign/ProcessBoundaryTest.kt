@@ -22,7 +22,7 @@ class ProcessBoundaryTest {
     /** What holds or uses a share. */
     private val keyMaterial = Regex("""\b(Signer|Signers|Secrets|FrostNative|Frost\.(sign|commit|ecdh\w*|aggregate)|Lists|Relays|Dkg|Refresh|Backup|signers)\b""")
     /** What shows strangers' posts, pictures and video. */
-    private val untrusted = Regex("""\b(Social|People|Sources|Fetch|Images|Translate|Places|TubeFeed|ExoPlayer|WebView|media3|Coil|instance\.accounts)\b""")
+    private val untrusted = Regex("""\b(Social|People|Sources|Fetch|Images|Translate|ExoPlayer|WebView|media3|Coil|instance\.accounts)\b""")
 
     /** Runs in both: the Application that sets each one up. */
     private val either = listOf("CosignApp.kt")

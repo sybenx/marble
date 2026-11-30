@@ -279,8 +279,6 @@ class MainActivity : ComponentActivity() {
         } } }
         // A relay of the test's own (a local one, say) for the home screen to read from too.
         intent?.getStringExtra("relay")?.let { cc.aaro.cosign.Sources.extra.value = it.split(',').filter(String::isNotBlank) }
-        // Stand-in videos from "Tube" in Discover, until its endpoint is live (--es places fake).
-        if (intent?.getStringExtra("places") == "fake") Places.fake = true
         // Open someone's profile (--es profile <hex key>), for timing how fast one opens.
         intent?.getStringExtra("profile")?.let { cc.aaro.cosign.ui.DebugOpen.profile.value = it }
         // A screen, opened for a test (--es open marble|stories|menu|account:<page>|rename|changes|archive|compose…; see DebugOpen.screen).

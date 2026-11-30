@@ -146,7 +146,6 @@ import cc.aaro.cosign.Notice
 import cc.aaro.cosign.People
 import cc.aaro.cosign.Person
 import cc.aaro.cosign.Phone
-import cc.aaro.cosign.PlaceCard
 import cc.aaro.cosign.TopicCard
 import cc.aaro.cosign.TopicFeeds
 import cc.aaro.cosign.Pick
@@ -616,18 +615,6 @@ private class FollowingPlace {
 
 /** Which list Notes opens on: "saved" (your notes) or "done". */
 private val LaterTab = kotlinx.coroutines.flow.MutableStateFlow("saved")
-
-/** The button under home's box: Notes. */
-@Composable
-private fun HomePill(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) = Row(
-    Modifier.clip(RoundedCornerShape(18.dp)).background(Vault.Surface).border(1.dp, Vault.Edge, RoundedCornerShape(18.dp))
-        .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-) {
-    Icon(icon, null, tint = Vault.Muted, modifier = Modifier.size(16.dp))
-    Spacer(Modifier.width(7.dp))
-    Text(label, color = Vault.Text, style = MaterialTheme.typography.labelLarge)
-}
 
 /** Which pane is which. The left one is the web apps (Reader or Edition while chosen in Account › Advanced). */
 private const val PANE_WEB = 0
