@@ -70,7 +70,7 @@ class ProcessBoundaryTest {
         val manifest = File("src/main/AndroidManifest.xml").readText()
         val components = Regex("""<(activity|service|provider|receiver)\b([^>]*)>""").findAll(manifest)
             .associate { m -> Regex("""android:name="([^"]+)"""").find(m.groupValues[2])!!.groupValues[1] to Regex("""android:process="([^"]+)"""").find(m.groupValues[2])?.groupValues?.get(1) }
-        assertEquals(setOf("cc.aaro.cosign.FingerprintActivity", "cc.aaro.cosign.SignerService", "cc.aaro.cosign.Nip55Provider"), components.keys)
+        assertEquals(setOf("cc.aaro.cosign.FingerprintActivity", "cc.aaro.cosign.SignerService", "cc.aaro.cosign.Nip55Provider", "cc.aaro.cosign.Nip55BurstReceiver"), components.keys)
         for (c in components.keys) assertEquals(c, ":signer", components[c])
         // The signer is reachable from other apps only through NIP-55; SignerService is the app's own.
         assertTrue(Regex("""android:name="cc\.aaro\.cosign\.SignerService"\s+android:process=":signer"\s+android:exported="false"""").containsMatchIn(manifest))

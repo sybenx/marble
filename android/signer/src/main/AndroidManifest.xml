@@ -32,5 +32,12 @@
             android:process=":signer"
             android:exported="true"
             android:authorities="${applicationId}.GET_PUBLIC_KEY;${applicationId}.SIGN_EVENT;${applicationId}.NIP04_ENCRYPT;${applicationId}.NIP04_DECRYPT;${applicationId}.NIP44_ENCRYPT;${applicationId}.NIP44_DECRYPT;${applicationId}.DECRYPT_ZAP_EVENT" />
+
+        <!-- "Allow for 15 min" / "Stop" on the notification for an app signing a great many things at once (Nip55Guard).
+             In ":signer", where the provider keeps that app's pause. -->
+        <receiver
+            android:name="cc.aaro.cosign.Nip55BurstReceiver"
+            android:process=":signer"
+            android:exported="false" />
     </application>
 </manifest>

@@ -1381,7 +1381,7 @@ class Signer(private val context: Context, val slot: String = "0") {
     fun removeSite(site: Site) {
         val app = appByPk(site.pk)
         val grant = app?.let(::grantOf) ?: sites.sites().firstOrNull { it.key == site.pk }?.grant
-        if (app != null) apps.edit().remove(app.pkg).apply() else sites.signOut(site.pk)
+        if (app != null) { apps.edit().remove(app.pkg).apply(); Nip55Guard.forget(context, app.pkg) } else sites.signOut(site.pk)
         // Revoked at the box too, so it sticks whichever device let it in. An older box has no such list.
         held?.let { h -> if (grant != null) { rememberRevoked(listOf(grant)); work.execute { try { Device.revoke(me(), h, grant, send(h)) } catch (_: Exception) { }; grantsChanged() } } }
         // Access has ended: what it could read with goes now, not when the screen does.
