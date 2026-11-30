@@ -211,8 +211,28 @@ class Signer(private val context: Context, val slot: String = "0") {
             context.registerReceiver(r, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF))
             screenOff = r
         }
+        watchNetwork()
     }
-    fun stop() { pinger?.cancel(false); pinger = null; lookout?.cancel(false); lookout = null; waiter.stop(); sites.stop(); sharedXs.forgetAll() }
+    fun stop() { pinger?.cancel(false); pinger = null; lookout?.cancel(false); lookout = null; waiter.stop(); sites.stop(); sharedXs.forgetAll(); unwatchNetwork() }
+
+    /** When the phone gets a network back, or moves to another, sites' relays are tried at once instead of after a wait. */
+    private var netWatch: android.net.ConnectivityManager.NetworkCallback? = null
+    private fun watchNetwork() {
+        if (netWatch != null) return
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            private var last: android.net.Network? = null
+            override fun onAvailable(n: android.net.Network) {
+                val moved = last != null && last != n; last = n
+                work.execute { try { sites.reconnectNow(fresh = moved) } catch (_: Exception) { } }
+            }
+        }
+        try { cm.registerDefaultNetworkCallback(cb); netWatch = cb } catch (_: Exception) { }
+    }
+    private fun unwatchNetwork() {
+        val cb = netWatch ?: return; netWatch = null
+        try { context.getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) } catch (_: Exception) { }
+    }
 
     /** Ask the box who is in the account. Also how this phone learns it was blocked. */
     fun refresh() {
@@ -1167,7 +1187,8 @@ class Signer(private val context: Context, val slot: String = "0") {
     private val debuggable get() = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
     private val sites: SiteSigner by lazy {
         val st = secrets.load("signer")?.let { try { JSONObject(it) } catch (_: Exception) { null } } ?: SiteSigner.fresh().also { secrets.save("signer", it.toString()) }
-        SiteSigner({ accountHex() }, ::siteAct, st, { secrets.save("signer", it.toString()); showSites(); grantsChanged() }, { if (debuggable) android.util.Log.i("Keykin", it) }, ::childKnown)
+        SiteSigner({ accountHex() }, ::siteAct, st, { secrets.save("signer", it.toString()); showSites(); grantsChanged() }, { if (debuggable) android.util.Log.i("Keykin", it) }, ::childKnown,
+            { secrets.save("signer", it.toString()) })
     }
     private val qrstStore = Store(object : KeyValue {
         private val prefs = context.getSharedPreferences("qrst", Context.MODE_PRIVATE)
