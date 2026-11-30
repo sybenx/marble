@@ -80,6 +80,8 @@ object Device {
     private fun current(me: Me, h: Held, send: Send, fp: Fingerprint? = null, body: () -> JSONObject): JSONObject {
         if (fp != null) {
             val probe = try { send(seal(body().put("epoch", -1).put("account", h.npub), me)) } catch (e: KeykinException) { if (e.code == "no_box") throw e; null }
+            // Refused before the epoch was looked at (this device blocked, say): said now, with no prompt for nothing.
+            if (probe != null && probe.has("error") && probe.optString("error") != "stale") failed(probe)
             if (probe != null && probe.optString("error") == "stale" && probe.has("epoch") && probe.optInt("epoch") != h.epoch && probe.optJSONArray("catchups") != null) catchUp(me, h, send, probe)
         }
         var tries = 0

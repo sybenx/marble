@@ -57,4 +57,10 @@ class FingerprintOnceTest {
         catch (e: KeykinException) { assertEquals("no_box", e.code) }
         assertEquals("no prompt for a request that can't go anywhere", 0, prompts)
     }
+
+    @Test fun aBlockedDeviceIsToldWithoutAPrompt() {
+        try { Device.formNsec(me, held, fp) { JSONObject().put("error", "blocked") }; fail("formed while blocked") }
+        catch (e: KeykinException) { assertEquals("blocked", e.code) }
+        assertEquals(0, prompts)
+    }
 }
