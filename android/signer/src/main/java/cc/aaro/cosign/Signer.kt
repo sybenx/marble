@@ -1696,12 +1696,15 @@ class Signer(private val context: Context, val slot: String = "0") {
         val s = try { Children.localSecret(k, Children.tweakOf(asChild.t)) } finally { k.fill(0) }
         try { return cc.aaro.keykin.core.Secp.ecdhX(s, peer) } finally { s.fill(0) }
     }
+    // sharedX hands back a copy of its own: each of these wipes it, and the key made from it, once used.
     private fun nip44With(peer: String, text: String, encrypt: Boolean, grant: String? = null, asChild: Child? = null): String {
-        val key = cc.aaro.keykin.core.Nip44.conversationKey(sharedX(peer, grant, asChild))
-        return if (encrypt) cc.aaro.keykin.core.Nip44.encrypt(text, key) else cc.aaro.keykin.core.Nip44.decrypt(text, key)
+        val x = sharedX(peer, grant, asChild)
+        val key = try { cc.aaro.keykin.core.Nip44.conversationKey(x) } finally { x.fill(0) }
+        try { return if (encrypt) cc.aaro.keykin.core.Nip44.encrypt(text, key) else cc.aaro.keykin.core.Nip44.decrypt(text, key) } finally { key.fill(0) }
     }
     private fun nip04With(peer: String, text: String, encrypt: Boolean, grant: String? = null, asChild: Child? = null): String {
-        val key = SecretKeySpec(sharedX(peer, grant, asChild), "AES")
+        val x = sharedX(peer, grant, asChild)
+        val key = try { SecretKeySpec(x, "AES") } finally { x.fill(0) }
         val c = Cipher.getInstance("AES/CBC/PKCS5Padding")
         val b64 = Base64.getEncoder()
         if (encrypt) {

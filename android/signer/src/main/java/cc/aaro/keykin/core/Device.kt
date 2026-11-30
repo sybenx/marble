@@ -71,19 +71,32 @@ object Device {
     /**
      * A request that depends on the current pieces. If the keys were cycled while this device was away, the
      * box says `stale` and hands over the changes; the device applies them and asks again.
+     *
+     * With a fingerprint, the person is asked once: the fingerprint signs the request's bytes, epoch included, so a
+     * `stale` answer would need it again. So first the same request goes without it and with an epoch that is never
+     * current (-1): the box checks the epoch before anything else (EPOCH_OPS), so it only ever answers `stale`, with the
+     * changes to catch up on, and does nothing. A box that can't be reached is said before the prompt, not after it.
      */
     private fun current(me: Me, h: Held, send: Send, fp: Fingerprint? = null, body: () -> JSONObject): JSONObject {
+        if (fp != null) {
+            val probe = try { send(seal(body().put("epoch", -1).put("account", h.npub), me)) } catch (e: KeykinException) { if (e.code == "no_box") throw e; null }
+            if (probe != null && probe.optString("error") == "stale" && probe.has("epoch") && probe.optInt("epoch") != h.epoch && probe.optJSONArray("catchups") != null) catchUp(me, h, send, probe)
+        }
         var tries = 0
         while (true) {
             val r = send(seal(body().put("epoch", h.epoch).put("account", h.npub), me, fp))
             if (r.optString("error") != "stale" || tries++ > 0 || r.optJSONArray("catchups") == null) { if (r.has("error")) failed(r); return r }
-            var share = h.piece.share
-            val cs = r.getJSONArray("catchups")
-            for (k in 0 until cs.length()) cs.getJSONObject(k).let { c -> share = share.add(BigInteger(Seal.from(me.sk, c.getString("from"), "cycle", c.getString("sealed")), 16)).mod(N) }
-            val c = r.getJSONArray("commitment").let { a -> List(a.length()) { a.getString(it) } }
-            adopt(h, c, share, r.getInt("epoch"))
-            call(send, seal(JSONObject().put("op", "caught_up").put("account", h.npub), me))
+            catchUp(me, h, send, r)
         }
+    }
+    /** Applies a `stale` answer's changes to this device's piece, and tells the box it caught up. */
+    private fun catchUp(me: Me, h: Held, send: Send, r: JSONObject) {
+        var share = h.piece.share
+        val cs = r.getJSONArray("catchups")
+        for (k in 0 until cs.length()) cs.getJSONObject(k).let { c -> share = share.add(BigInteger(Seal.from(me.sk, c.getString("from"), "cycle", c.getString("sealed")), 16)).mod(N) }
+        val c = r.getJSONArray("commitment").let { a -> List(a.length()) { a.getString(it) } }
+        adopt(h, c, share, r.getInt("epoch"))
+        call(send, seal(JSONObject().put("op", "caught_up").put("account", h.npub), me))
     }
     /** Takes a new piece only if it lies on the new line of the same key: share·G = C0 + i·C1. */
     private fun adopt(h: Held, c: List<String>, share: BigInteger, epoch: Int) {
@@ -276,7 +289,10 @@ object Device {
     }
 
     /** The NIP-44 conversation key with `peer` (x-only hex), made with the box. The key is never whole. */
-    fun conversationKey(me: Me, h: Held, peer: String, send: Send = http(h.addr)): ByteArray = Nip44.conversationKey(sharedX(me, h, peer, send))
+    fun conversationKey(me: Me, h: Held, peer: String, send: Send = http(h.addr)): ByteArray {
+        val x = sharedX(me, h, peer, send)
+        try { return Nip44.conversationKey(x) } finally { x.fill(0) }
+    }
     /** The x of `nsec · peer`, made from this piece's part and the box's. NIP-44 and NIP-04 both start from it. */
     fun sharedX(me: Me, h: Held, peer: String, send: Send = http(h.addr), grant: String? = null, child: Child? = null): ByteArray {
         if (!Regex("^[0-9a-f]{64}$").matches(peer)) refuse("bad_peer")
