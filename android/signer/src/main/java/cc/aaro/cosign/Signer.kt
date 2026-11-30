@@ -2055,8 +2055,8 @@ class Signer(private val context: Context, val slot: String = "0") {
     @Volatile private var checkedAt = 0L
     /**
      * Ask your relays (and two profile indexes) for the newest of each of your lists, and pass each through [seen]. Every
-     * 30 minutes while the signer runs, and when the app opens. This process's own small client, as [publish] is: the
-     * app's reader stays out of the signer. Blocks for a few seconds at most; nothing found offline is nothing said.
+     * 30 minutes while the signer runs, and when the app opens. This process's own small client (net.Relays), as [publish]
+     * is: the app's reader stays out of the signer. Blocks for a few seconds at most; nothing found offline is nothing said.
      */
     fun checkLists() {
         val pub = accountHex() ?: return
@@ -2123,7 +2123,7 @@ class Signer(private val context: Context, val slot: String = "0") {
             val ev = signChecked(Event(c.npub, Clock.now(), 21236, listOf(listOf("p", member), listOf("relay", home)), "").withId(), appName, approved = false, mayAsk = false, asChild = c)
             @Suppress("UNCHECKED_CAST") return Json.parse(ev.toJson()) as Map<String, Any?>
         }
-        val http = okhttp3.OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
+        val http = cc.aaro.cosign.net.Relays.client.newBuilder().readTimeout(20, TimeUnit.SECONDS).build()   // the shared client's threads and connections
         // Offline throws (so the day's try is made again later); a relay that answers with something else is no home.
         override fun info(home: String): Map<*, *>? =
             http.newCall(okhttp3.Request.Builder().url(home).header("Accept", "application/nostr+json").build()).execute().use { r ->
@@ -2147,56 +2147,21 @@ class Signer(private val context: Context, val slot: String = "0") {
         }
     }
 
-    /** One REQ to each of [relays], until each says it has sent all (or a few seconds pass): every event that came. */
     /** [query], relay by relay: what each relay that answered (sent EOSE) had. A relay missing from the map didn't answer. */
     private fun queryEach(relays: List<String>, filter: String): Map<String, List<Event>> {
         val per = ConcurrentHashMap<String, List<Event>>()
         query(relays, filter, perRelay = per)
         return per.toMap()
     }
-    private fun query(relays: List<String>, filter: String, seconds: Long = 6, perRelay: ConcurrentHashMap<String, List<Event>>? = null): List<Event> {
-        val http = okhttp3.OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).build()
-        val got = ConcurrentHashMap<String, Event>()
-        val done = java.util.concurrent.CountDownLatch(relays.size)
-        for (url in relays) try {
-            val over = java.util.concurrent.atomic.AtomicBoolean(false)
-            val mine = java.util.Collections.synchronizedList(mutableListOf<Event>())
-            fun finish(ws: okhttp3.WebSocket?) { if (over.compareAndSet(false, true)) { done.countDown(); ws?.close(1000, null) } }
-            http.newWebSocket(okhttp3.Request.Builder().url(url).build(), object : okhttp3.WebSocketListener() {
-                override fun onOpen(ws: okhttp3.WebSocket, response: okhttp3.Response) { ws.send("[\"REQ\",\"lists\",$filter]") }
-                override fun onMessage(ws: okhttp3.WebSocket, text: String) {
-                    val m = try { Json.parse(text) as? List<*> } catch (_: Exception) { null } ?: return
-                    when (m.getOrNull(0)) {
-                        "EVENT" -> Event.fromMap(m.getOrNull(2))?.let { got.putIfAbsent(it.id, it); mine.add(it) }
-                        "EOSE" -> { perRelay?.put(url, mine.toList()); finish(ws) }
-                        "CLOSED" -> finish(ws)
-                    }
-                }
-                override fun onFailure(ws: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) { if (debuggable && !over.get()) android.util.Log.i("Keykin", "query $url failed: $t"); finish(null) }
-                override fun onClosed(ws: okhttp3.WebSocket, code: Int, reason: String) = finish(null)
-            })
-        } catch (_: Exception) { done.countDown() }
-        done.await(seconds, TimeUnit.SECONDS)
-        http.dispatcher.cancelAll(); http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll()
-        return got.values.toList()
-    }
+    /** One REQ to each of [relays], until each says it has sent all (or a few seconds pass): every event that came. */
+    private fun query(relays: List<String>, filter: String, seconds: Long = 6, perRelay: ConcurrentHashMap<String, List<Event>>? = null): List<Event> =
+        cc.aaro.cosign.net.Relays.query(relays, filter, seconds, perRelay, if (debuggable) { m -> android.util.Log.i("Keykin", m) } else null)
 
     /** Debug builds pointed at a test's own relays: nothing goes to or comes from the public ones. */
     private fun testingRelays() = debuggable && context.getSharedPreferences("keykin", 0).getString("signer-relays", null) != null
     /** Where this account's own events go: its write relays if this phone has seen its relay list, else a few well-known ones. */
     private fun writeRelays(): List<String> = (if (debuggable) context.getSharedPreferences("keykin", 0).getString("signer-relays", null)?.split(',')?.filter { it.isNotBlank() } else null) ?: lists.latest("10002")?.tags?.filter { it.size > 1 && it[0] == "r" && (it.size < 3 || it[2] == "write") }?.map { it[1] }?.take(6)?.ifEmpty { null } ?: DEFAULT_RELAYS
-    private fun publish(e: Event, relays: List<String> = writeRelays()) {
-        val http = okhttp3.OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).build()
-        val done = java.util.concurrent.CountDownLatch(1)
-        for (url in relays) try {
-            http.newWebSocket(okhttp3.Request.Builder().url(url).build(), object : okhttp3.WebSocketListener() {
-                override fun onOpen(ws: okhttp3.WebSocket, response: okhttp3.Response) { ws.send("[\"EVENT\",${e.toJson()}]") }
-                override fun onMessage(ws: okhttp3.WebSocket, text: String) { if (text.startsWith("[\"OK\"")) { done.countDown(); ws.close(1000, null) } }
-            })
-        } catch (_: Exception) { }
-        done.await(6, TimeUnit.SECONDS)
-        timer.schedule({ http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll() }, 10, TimeUnit.SECONDS)
-    }
+    private fun publish(e: Event, relays: List<String> = writeRelays()) = cc.aaro.cosign.net.Relays.publish(e, relays)
 
     /**
      * Put a list back as it was before a change: the version it replaced, signed again as the newest (a list keeps only
