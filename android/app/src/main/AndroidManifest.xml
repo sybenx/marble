@@ -194,13 +194,6 @@
         <receiver android:name=".SavePageReceiver" android:exported="false" />
         <receiver android:name=".DecisionReceiver" android:process=":signer" android:exported="false" />
 
-        <!-- ntfy (or any UnifiedPush distributor) wakes the app when an approval is waiting. -->
-        <service android:name=".Push" android:process=":signer" android:exported="false">
-            <intent-filter>
-                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
-            </intent-filter>
-        </service>
-
         <receiver android:name=".BootReceiver" android:process=":signer" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

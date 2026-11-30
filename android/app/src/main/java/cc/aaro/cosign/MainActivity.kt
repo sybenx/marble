@@ -23,7 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import cc.aaro.cosign.ui.App
 import cc.aaro.cosign.ui.CosignTheme
-import org.unifiedpush.android.connector.UnifiedPush
 
 class MainActivity : ComponentActivity() {
     /** A sign-in that came by a link from another app (a browser, the extension): when it's over, go back there. */
@@ -76,8 +75,6 @@ class MainActivity : ComponentActivity() {
                         CosignService.start(this@MainActivity)
                         // Changes to your lists made in another app or device since last time (the signer also looks every 30 minutes).
                         phone.checkLists()
-                        // ntfy, if it's installed. Without it, approvals reach you while Cosign is running.
-                        UnifiedPush.tryUseCurrentOrDefaultDistributor(this@MainActivity) { ok -> if (ok) UnifiedPush.register(this@MainActivity) }
                     }
                 }
                 // Connected, cancelled or failed and closed: the sign-in sheet is gone. If a link
