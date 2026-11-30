@@ -270,11 +270,14 @@ class WebPaneState(private val prefs: android.content.SharedPreferences) {
         if (timersPaused) { timersPaused = false; views.values.firstOrNull()?.resumeTimers() ?: WebView(cc.aaro.cosign.CosignApp.instance).apply { resumeTimers(); destroy() } }
         views.keys.toList().forEach(::drop)
         catchers.toList().forEach(::endCatcher)
+        main.removeCallbacksAndMessages(null)
         scope.cancel()
     }
 
     /** Throwaway WebViews a new window opened into (onCreateWindow), until they learn where it was going or close. */
     private val catchers = HashSet<WebView>()
+    /** A catcher is never attached, so its own post() would wait for an attach that never comes: the main thread's. */
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private fun endCatcher(c: WebView) { if (catchers.remove(c)) { c.stopLoading(); c.destroy() } }
 
     /** Back in the site's own history; false when there's none (a step a page added without a tap doesn't count: WebView skips it). */
@@ -380,11 +383,11 @@ class WebPaneState(private val prefs: android.content.SharedPreferences) {
                     is Nav.SignIn -> if (WebRules.originOf(view.url ?: "") == s.origin) askSignIn(s, n.uri)
                     else -> {} // another scheme by window.open: nothing
                 }
-                catcher.post { endCatcher(catcher) }
+                main.post { endCatcher(catcher) }
             }
             catchers += catcher
             // A window that never goes anywhere (or closes itself) is let go too.
-            catcher.postDelayed({ endCatcher(catcher) }, CATCHER_MS)
+            main.postDelayed({ endCatcher(catcher) }, CATCHER_MS)
             catcher.webChromeClient = object : WebChromeClient() { override fun onCloseWindow(window: WebView) { endCatcher(catcher) } }
             catcher.settings.javaScriptEnabled = false
             catcher.webViewClient = object : WebViewClient() {
