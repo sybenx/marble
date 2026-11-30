@@ -96,7 +96,9 @@ cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
 `release.sh` runs three smoke tests before it builds, trunk first; any failure stops the release:
 
 1. `tools/trunk-smoke.sh`: signing. Every signer unit test, a throwaway Keykin box signing with FROST on this Mac
-   (a note, a child key, a follow-list wipe held for the fingerprint), and the in-app browser's JVM tests.
+   (a note, a child key, a follow-list wipe held for the fingerprint), a site signing in and signing over NIP-46
+   (nostrconnect, bunker, DMs on and off, a request answered after a restart, a signature from the box), and the
+   in-app browser's JVM tests.
    Needs `~/keykin` (the FROST library is built from it) and bun.
 2. `tools/notes-sync-smoke.sh`: notes reach your other devices, Android and Web both ways, on local servers.
 3. `tools/search-smoke.sh`: search finds what you typed, on web and Android.
