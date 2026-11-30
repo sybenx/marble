@@ -79,7 +79,10 @@ class SearchRun(private val env: SearchEnv) {
         val archive = java.util.Collections.synchronizedList(ArrayList<Event>())
         val caught = ConcurrentHashMap<String, cc.aaro.cosign.spam.Spam.Why>()
         var first: String? = null
-        fun show(loading: Boolean) {
+        // Relays answer on several threads at once: one show() at a time, so an older list never replaces a newer one,
+        // and [split], [first] and [last] are read and written under the same lock.
+        val lock = Any()
+        fun show(loading: Boolean) = synchronized(lock) {
             val muted = env.muted()
             val people = SearchRank.sort(hits.values.filter { it.pubkey !in muted }, who).take(30)
             people.firstOrNull()?.pubkey?.takeIf { it != first }?.let { pk -> first = pk; mark("first is now ${env.known()[pk]?.shown ?: ""} ${pk.take(8)}") }
@@ -92,7 +95,7 @@ class SearchRun(private val env: SearchEnv) {
             last = f; publish(f)
         }
         // Until trust is known, the order the relays give, syb.lol's before relay.ditto.pub's before the slower ones'.
-        fun add(p: Person, rank: Int = 9) { hits.putIfAbsent(p.pubkey, Hit(p.pubkey, p.name, rank * 1000 + order.getAndIncrement(), follow = p.pubkey in mine, bare = Hit.bare(p))) }
+        fun add(p: Person, rank: Int = 9) { if (p.pubkey in mine || !SearchRank.bridged(p)) hits.putIfAbsent(p.pubkey, Hit(p.pubkey, p.name, rank * 1000 + order.getAndIncrement(), follow = p.pubkey in mine, bare = Hit.bare(p))) }
 
         val relayJobs = ArrayList<kotlinx.coroutines.Job>()
         // What arrives (a count, a checked address) only marks the list changed; it's redrawn at most five times a second.
@@ -155,7 +158,7 @@ class SearchRun(private val env: SearchEnv) {
         // from: someone you don't follow (or whose profile isn't on this phone yet): the most trusted one by that name.
         if (from != null && split == null) relayJobs += launch {
             val s = fromWhom(from, mine) ?: run { mark("from: no one by that name"); return@launch }
-            split = s; env.wantPeople(listOf(s.author) + s.others); show(true); mark("from: found")
+            synchronized(lock) { split = s }; env.wantPeople(listOf(s.author) + s.others); show(true); mark("from: found")
             lookIn(s)
         }
         // Your archive (private relays, logged in as you): only when you have one, and never anywhere else.
@@ -216,7 +219,7 @@ class SearchRun(private val env: SearchEnv) {
         if (Nip05.isAddress(n)) return@coroutineScope one(env.nip05Lookup(n))
         val evs = Fetch.query(env.fast, mapOf("kinds" to listOf(0), "search" to n, "limit" to 50), 6000).filter { it.kind == 0 }
         env.addPeople(evs)
-        val found = evs.sortedByDescending { it.createdAt }.mapNotNull { Person.of(it) }.distinctBy { it.pubkey }
+        val found = evs.sortedByDescending { it.createdAt }.mapNotNull { Person.of(it) }.distinctBy { it.pubkey }.filterNot(SearchRank::bridged)
         // (all of them: dozens of copies share a name, and cutting the list short by key order dropped the real one)
         val strong = AuthorQuery.ranked(found, n).filter { it.second >= AuthorQuery.STRONG }.map { it.first }.toSet()
         if (strong.size <= 1) return@coroutineScope one(strong.firstOrNull())

@@ -2,6 +2,7 @@
 // 30078 d=marble/private-relays, NIP-44 to yourself, {"v":1,"relays":[{"url","at","gone"}]}, merged per relay by the
 // newest change; removed ones stay as markers so other devices learn it. No page, no network here.
 import { norm } from "./relay-auth.js";
+import { terms, mentions, wordsOf } from "./words.js";
 
 export const TAG = "marble/private-relays";
 
@@ -60,16 +61,15 @@ export const searchFilter = (text, tag = null) =>
 
 const plainText = (s) => String(s || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 /**
- * Which of the posts your archive sent back for text to show: the ones with every word of it (in the text or the
- * title), the whole phrase first, then newest. Chronicle's search takes a post with any one of the words, so a big
+ * Which of the posts your archive sent back for text to show: the ones with every word of it (words.js), the whole
+ * phrase first, then newest. Chronicle's search takes a post with any one of the words, so a big
  * archive sends back a page of posts for nearly anything, and they'd sit above everything else. A #tag search is
  * already exact. (Marble Android: PrivateRelays.relevant.)
  */
 export function relevant(posts, text, tag = null) {
   if (tag) return [...posts].sort((a, b) => b.created_at - a.created_at);
-  const phrase = plainText(text), words = phrase.split(" ").filter(Boolean);
-  if (!words.length) return [];
-  const body = (e) => plainText(`${e.content || ""} ${(e.tags.find((t) => t[0] === "title") || [])[1] || ""}`);
-  return posts.map((e) => [e, body(e)]).filter(([, b]) => words.every((w) => b.includes(w)))
+  if (!terms(text).length) return [];
+  const phrase = plainText(text);
+  return posts.filter((e) => mentions(e, text)).map((e) => [e, plainText(wordsOf(e))])
     .sort((a, b) => (b[1].includes(phrase) - a[1].includes(phrase)) || b[0].created_at - a[0].created_at).map(([e]) => e);
 }

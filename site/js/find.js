@@ -4,11 +4,11 @@
 import { req, relays, FAST, INDEXERS } from "./signin/pool.js";
 import { keep, profiles, outbox } from "./data.js";
 import { followerCounts, SEARCH_RELAYS } from "./search.js";
+import { hasWords, mentions } from "./words.js";
 
 const FEEDS = "https://sybenx.github.io/topic-feeds/index.json";
 const now = () => Math.floor(Date.now() / 1000);
 
-// "self-hosting" also finds "self-hosted", "selfhost" and "self hosting"
 // Search servers' own words (NIP-50 extensions, Ditto's): "sort:top", "language:en", "domain:…", "media:true"… go to
 // the servers as typed and aren't looked for in the posts. {words: the rest, ops: [those]}; all of them: none taken.
 const OPS = /^(sort|language|domain|media|video|protocol|include):\S+$/i;
@@ -18,11 +18,6 @@ export function operators(q) {
   return words ? { words, ops: all.filter((w) => OPS.test(w)) } : { words: q, ops: [] };
 }
 
-export function queryRe(q) {
-  const parts = q.toLowerCase().replace(/^#/, "").split(/[\s-]+/).filter(Boolean)
-    .map((w) => w.replace(/(ing|ed|s)$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return new RegExp("(^|[^\\p{L}\\p{N}])" + parts.join("[\\s-]?") + "(?:ing|ed|es|s|ers|er)?(?=$|[^\\p{L}\\p{N}])", "iu");
-}
 
 // ── Filters, as in the feed mock ─────────────────────────────────────────────────────────────────────
 
@@ -45,9 +40,9 @@ function followersLabel(n) {
 }
 
 /**
- * Posts worth showing for a search: the search servers' best ("sort:top") and newest matches, the mock's
- * filters, then trust (people you follow, or 300+ followers), freshness (a month's half-life) and the
- * servers' own order. One post per person. Each: {e, why}.
+ * Posts worth showing for a search: the search servers' best ("sort:top") and newest matches with the words
+ * (words.js), the mock's filters, then trust (you, people you follow, 300+ followers, then everyone else),
+ * freshness (a month's half-life) and the servers' own order. One post per person. Each: {e, why}.
  * With tag set, posts with that #tag from the fast servers instead.
  */
 export async function goodPosts(q, { follows: followsP = new Set(), me = null, tag: tagName = null, ops = [], signal = null } = {}) {
@@ -62,9 +57,8 @@ export async function goodPosts(q, { follows: followsP = new Set(), me = null, t
   const follows = await followsP; // the account's follows (a Set, or a promise of one), needed only from here
   if (signal?.aborted) return [];
   const t1 = performance.now();
-  const re = tagName ? null : queryRe(q);
   const en = wantEnglish();
-  const cand = found.filter((e) => !isReply(e) && !NSFW(e) && !FEEBOT.test(e.content) && (!re || re.test(plain(e))))
+  const cand = found.filter((e) => !isReply(e) && !NSFW(e) && !FEEBOT.test(e.content) && (tagName || mentions(e, q)))
     .filter((e) => realText(e).length >= 40 && (!en || english(realText(e))))
     .filter((e) => follows.has(e.pubkey) || e.pubkey === me || !HEAVY.test(realText(e)));
   const authors = [...new Set(cand.map((e) => e.pubkey))];
@@ -84,7 +78,9 @@ export async function goodPosts(q, { follows: followsP = new Set(), me = null, t
     if (e.pubkey === me) { trust = 1; why = "You"; }
     else if (follows.has(e.pubkey)) { trust = 0.9; why = "You follow them"; }
     else if (fc >= 300) { trust = 0.35 + 0.1 * Math.min(1, Math.log10(fc / 300) / 2); why = followersLabel(fc); }
-    else return null; // nobody you know follows them, and few others do
+    // nobody you know follows them, and few others do: still shown (you typed it), after the rest; spam.js marks the
+    // likely spam apart, as it does everyone's
+    else { trust = 0.15; why = fc ? followersLabel(fc) : ""; }
     const fresh = Math.pow(0.5, (now() - e.created_at) / 86400 / 30);
     const rank = 1 / (1 + order / 20);
     return { e, why, score: trust * (0.1 + 0.9 * fresh) * rank };
@@ -109,13 +105,13 @@ export function loadStories() {
 
 /** Stories whose title or summary matches, title matches first, then newest. */
 export async function stories(q) {
-  const re = queryRe(q);
+  const inTitle = (i) => hasWords(i.title, q);
   const items = await loadStories();
   const seen = new Set();
-  return items.filter((i) => re.test(i.title) || re.test(i.summary || ""))
-    .sort((a, b) => (re.test(b.title) - re.test(a.title)) || b.published_at - a.published_at)
+  return items.filter((i) => inTitle(i) || hasWords(i.summary || "", q))
+    .sort((a, b) => (inTitle(b) - inTitle(a)) || b.published_at - a.published_at)
     .filter((i) => !seen.has(i.url) && seen.add(i.url))
-    .map((i) => ({ ...i, inTitle: re.test(i.title) }));
+    .map((i) => ({ ...i, inTitle: inTitle(i) }));
 }
 
 // ── Your things ──────────────────────────────────────────────────────────────────────────────────────
@@ -150,7 +146,6 @@ export const prepareMine = (me) => { if (me) myThings(me); };
 /** Your saved, written and liked posts that match, in that order, newest first within each. Each: {e, why}. */
 export async function yours(q, me, { signal } = {}) {
   if (!me) return [];
-  const re = queryRe(q);
   const [things, written] = await Promise.all([
     myThings(me),
     req(SEARCH_RELAYS, { kinds: [1, 30023], authors: [me], search: q, limit: 30 }, { timeout: 3000, settle: 600, signal, onEvent: keep }),
@@ -159,7 +154,7 @@ export async function yours(q, me, { signal } = {}) {
   const all = new Map([...things.events, ...written.map((e) => [e.id, e])]);
   const items = [];
   for (const e of all.values()) {
-    if ((e.kind !== 1 && e.kind !== 30023) || !re.test(plain(e))) continue;
+    if ((e.kind !== 1 && e.kind !== 30023) || !mentions(e, q)) continue;
     const why = things.saved.has(e.id) ? "Saved" : e.pubkey === me ? "You wrote" : things.liked.has(e.id) ? "You liked" : null;
     if (why) items.push({ e, why, rank: { Saved: 0, "You wrote": 1, "You liked": 2 }[why] });
   }

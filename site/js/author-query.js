@@ -56,14 +56,15 @@ export function explicit(q) {
 
 /**
  * from:name when it's nobody you follow: among people found for the name (people search's order: people you follow,
- * checked addresses, followers), those it really names (at least STRONG: their name, not a part of it), closest
- * first, then in that order. {author, others} or null. As split() makes it, never loose: you asked for this person.
+ * checked addresses, followers), those it really names (at least STRONG: their name, not a part of it), in that
+ * order, as the phone's AuthorQuery.pick. {author, others} or null. As split() makes it, never loose: you asked for this person.
  */
 export function anyone(people, typed) {
   const t = normalizeName(typed);
   if (t.length < 2) return null;
   const tight = t.replace(/ /g, "");
-  const hits = (people || []).map((p) => [p.pubkey, score(p, t, tight)]).filter((h) => h[1] >= STRONG).sort((a, b) => b[1] - a[1]);
+  // (in people search's order, not by how close the name is: copies take the exact name, the real one may not)
+  const hits = (people || []).map((p) => [p.pubkey, score(p, t, tight)]).filter((h) => h[1] >= STRONG);
   return hits.length ? { author: hits[0][0], others: hits.slice(1, 5).map((h) => h[0]) } : null;
 }
 
