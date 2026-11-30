@@ -29,7 +29,8 @@ import java.util.concurrent.Executors
  */
 class Nip55Request(private val activity: Activity) {
     sealed interface Stage {
-        data object Connect : Stage
+        /** [messages]: the app asked up front for messages too (NIP-55's `permissions`), and a Yes allows them as well. */
+        data class Connect(val messages: Boolean = false) : Stage
         data object Dms : Stage
         /**
          * [level] 2: Yes goes on to the fingerprint. [switch]: a change to the relay list or DM relays by an app on the
@@ -66,16 +67,15 @@ class Nip55Request(private val activity: Activity) {
 
     private fun read(intent: Intent): Nip55Req {
         val data = intent.dataString?.removePrefix("nostrsigner:") ?: ""
-        // A web page puts everything in the link: nostrsigner:<payload>?type=…&callbackUrl=…
-        val query = data.substringAfter('?', "").split('&').filter { '=' in it }
-            .associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8") }
+        val (before, query) = splitLink(data)
         val callback = query["callbackUrl"]?.takeIf { intent.getStringExtra("type") == null }
-        val raw = if (callback != null) data.substringBefore('?') else data
+        val raw = if (callback != null) before else data
         val type = intent.getStringExtra("type") ?: query["type"] ?: "get_public_key"
         val payload = if (raw.startsWith("%7B", ignoreCase = true) || (type != "sign_event" && Regex("%[0-9A-Fa-f]{2}").containsMatchIn(raw)))
             URLDecoder.decode(raw, "UTF-8") else raw
-        val peer = intent.getStringExtra("pubkey") ?: query["pubkey"] ?: ""
-        val asUser = (intent.getStringExtra("current_user") ?: query["current_user"])?.takeIf { it.length == 64 }
+        val peer = intent.getStringExtra("pubkey") ?: intent.getStringExtra("pubKey") ?: query["pubkey"] ?: query["pubKey"] ?: ""
+        // current_user as hex or as an npub (apps send either).
+        val asUser = (intent.getStringExtra("current_user") ?: query["current_user"])?.let { peerKey(it) }
         val id = intent.getStringExtra("id")
         if (callback != null) {
             val web = webOrigin(callback) ?: return Nip55Req(type, payload, peer, asUser, id, "web:?", "This page", bad = "callback not https")
@@ -85,28 +85,54 @@ class Nip55Request(private val activity: Activity) {
         val pm = activity.packageManager
         val pkg = activity.callingActivity?.packageName ?: activity.callingPackage ?: ""
         val label = try { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() } catch (_: Exception) { pkg.ifEmpty { "This app" } }
-        return Nip55Req(type, payload, peer, asUser, id, pkg, label, bad = if (pkg.isEmpty()) "no calling package" else null)
+        val bad = when {
+            pkg.isEmpty() -> "no calling package"
+            // Several apps under one uid: which of them asks can't be told (after Keep's nip55_caller.rs).
+            Nip55Caller.uidOf(pm, pkg)?.let { Nip55Caller.sharedUid(pm, it) } == true -> "uid shared by several apps"
+            else -> null
+        }
+        return Nip55Req(type, payload, peer, asUser, id, pkg, label, bad = bad,
+            wantsDms = type == "get_public_key" && asksForMessages(intent.getStringExtra("permissions") ?: query["permissions"]))
     }
+
+    private val memory get() = Nip55Guard.memory(activity)
+    private val app get() = r.callback == null
 
     private fun start(q: Nip55Req) {
         current.value = Stage.Working("…")
+        // The app's own sign-in (get_public_key) is the person's doing: it always gets the sheet, even after a no.
+        val signIn = q.type == "get_public_key"
+        val connected = phone.appGrant(q.pkg) != null
+        // A different signing certificate than the app connected with: someone else's app under its name. Quietly no,
+        // unless it is signing in, where connecting it again is the natural way back (a reinstall from another store).
+        val sameApp = q.callback != null || q.bad != null || memory.check(q.pkg, Nip55Caller.certs(activity.packageManager, q.pkg), connected)
         when {
             q.bad != null -> quietNo(q, q.bad)
             phone.ui.value.member == null -> fail("$appName isn't set up yet. Open $appName and set up your account first.")
-            phone.appGrant(q.pkg) == null -> current.value = Stage.Connect
-            else -> next()
+            !sameApp && !signIn -> quietNo(q, "signing certificate changed since it connected")
+            !sameApp || !connected ->
+                if (!signIn && q.callback == null && memory.declinedConnect(q.pkg)) quietNo(q, "you said no to connecting it")
+                else current.value = Stage.Connect(q.wantsDms)
+            else -> {
+                // Signing in again: a no to its messages before is asked again when it next wants them.
+                if (signIn && q.callback == null) memory.clearDms(q.pkg)
+                next()
+            }
         }
     }
 
     /** Yes to [Stage.Connect]. The grant is kept on this phone, so the app's request is answered at once. */
     fun connect() {
-        if (!queue.live(r)) return
-        phone.connectApp(r.pkg, r.label)
+        val q = r
+        if (!queue.live(q)) return
+        val g = phone.connectApp(q.pkg, q.label)
+        if ((current.value as? Stage.Connect)?.messages == true && !g.dm) phone.allowDms(g)
+        if (app) { memory.clearConnect(q.pkg); memory.clearDms(q.pkg); memory.pin(q.pkg, Nip55Caller.certs(activity.packageManager, q.pkg)) }
         next()
     }
 
     /** Yes to [Stage.Dms]. */
-    fun allowDms() { if (!queue.live(r)) return; phone.allowDms(phone.appGrant(r.pkg)!!); crypt() }
+    fun allowDms() { if (!queue.live(r)) return; phone.allowDms(phone.appGrant(r.pkg)!!); if (app) memory.clearDms(r.pkg); crypt() }
 
     /** Yes to [Stage.Approve]: "Let it change my main lists". */
     fun approve() { if (queue.live(r)) sign(r.event!!, approved = true) }
@@ -139,7 +165,7 @@ class Nip55Request(private val activity: Activity) {
     /** With the app connected: answer, or ask you first. */
     private fun next() {
         val q = r
-        val g = phone.appGrant(q.pkg) ?: return run { current.value = Stage.Connect }
+        val g = phone.appGrant(q.pkg) ?: return run { current.value = Stage.Connect() }
         val main = phone.ui.value.member!!.group.groupX
         // Moved to a key of its own and still signed in as the main account: it has to sign in again.
         if (g.place != null && q.type != "get_public_key" && (q.asUser == main || eventBy(q) == main))
@@ -159,6 +185,7 @@ class Nip55Request(private val activity: Activity) {
             "nip44_encrypt", "nip44_decrypt", "nip04_encrypt", "nip04_decrypt" -> when {
                 // No one Marble can make out to write to or read from: the app's mistake, so a quiet no (before 2026-11-21, "bad_peer" on screen).
                 peerKey(q.peer) == null -> quietNo(q, "bad peer (${peerShape(q.peer)})")
+                !g.dm && app && memory.declinedDms(q.pkg) -> quietNo(q, "you said no to its messages")
                 !g.dm -> current.value = Stage.Dms
                 else -> crypt()
             }
@@ -195,12 +222,12 @@ class Nip55Request(private val activity: Activity) {
         work.execute {
             try {
                 val signed = phone.signForApp(phone.appGrant(q.pkg)!!, ev, approved)
-                later(q) { answer(q, "result" to signed.sig, "event" to signed.toJson()) }
+                later(q) { answer(q, "result" to signed.sig, "signature" to signed.sig, "event" to signed.toJson()) }
             } catch (e: NeedsApproval) {
                 val g = phone.appGrant(q.pkg)
                 later(q) { current.value = Stage.Approve(e.what, e.level, g != null && phone.offersSwitch(g, ev)) } // your server saw what this phone missed
             } catch (_: Revoked) {
-                later(q) { current.value = Stage.Connect }
+                later(q) { current.value = Stage.Connect() }
             } catch (e: Exception) {
                 later(q) { failed(q, e) }
             }
@@ -252,8 +279,14 @@ class Nip55Request(private val activity: Activity) {
     fun reject() {
         val q = r
         if (!queue.live(q)) return
+        // A no to connecting it, or to its messages, is remembered (Nip55Memory): its next requests are a quiet no, not this sheet again.
+        if (app) when (current.value) {
+            is Stage.Connect -> memory.declineConnect(q.pkg)
+            Stage.Dms -> memory.declineDms(q.pkg)
+            else -> {}
+        }
         val alike: (Nip55Req) -> Boolean = when (current.value) {
-            Stage.Connect, is Stage.Failed -> { w -> w.pkg == q.pkg }
+            is Stage.Connect, is Stage.Failed -> { w -> w.pkg == q.pkg }
             Stage.Dms -> { w -> w.pkg == q.pkg && (w.type.startsWith("nip04") || w.type.startsWith("nip44")) }
             else -> { _ -> false }
         }
@@ -293,6 +326,25 @@ class Nip55Request(private val activity: Activity) {
             for ((k, v) in replyExtras(answers)) if (v is Boolean) putExtra(k, v) else putExtra(k, v.toString())
         }
 
+        /** The keys NIP-55's link-style requests carry after the payload (a web page's), so a `?` inside the payload (NIP-04's `?iv=`) isn't taken for the start of them. */
+        private val LINK_KEYS = Regex("""\?(type|callbackUrl|returnType|compressionType|pubkey|pubKey|current_user|id|appName|permissions)=""")
+
+        /** nostrsigner:<payload>?type=…&callbackUrl=… as the payload (still encoded) and the decoded parameters. */
+        internal fun splitLink(data: String): Pair<String, Map<String, String>> {
+            val at = LINK_KEYS.find(data)?.range?.first ?: return data to emptyMap()
+            val query = data.substring(at + 1).split('&').filter { '=' in it }
+                .associate { it.substringBefore('=') to try { URLDecoder.decode(it.substringAfter('='), "UTF-8") } catch (_: Exception) { it.substringAfter('=') } }
+            return data.substring(0, at) to query
+        }
+
+        private val MESSAGE_TYPES = setOf("nip04_encrypt", "nip04_decrypt", "nip44_encrypt", "nip44_decrypt", "decrypt_zap_event")
+
+        /** NIP-55's `permissions` (a JSON list of {type, kind}) asks for messages: reading or writing them, or private zaps. */
+        internal fun asksForMessages(permissions: String?): Boolean = try {
+            val a = JSONArray(permissions ?: return false)
+            (0 until a.length()).any { a.optJSONObject(it)?.optString("type")?.lowercase() in MESSAGE_TYPES }
+        } catch (_: Exception) { false }
+
         internal fun replyExtras(answers: List<Map<String, Any>>): Map<String, Any> =
             if (answers.size == 1) answers[0] else mapOf("results" to JSONArray(answers.map { JSONObject(it) }).toString())
     }
@@ -315,6 +367,8 @@ internal class Nip55Req(
     val gzip: Boolean = false,
     /** Why Marble can't answer this one at all (no app to answer, a bad return address): turned down quietly. */
     val bad: String? = null,
+    /** A sign-in that asked for messages up front (NIP-55's `permissions`): one Connect covers them. */
+    val wantsDms: Boolean = false,
 ) {
     var event: Event? = null
     /** Its answer is given: anything that comes for it later is dropped. */

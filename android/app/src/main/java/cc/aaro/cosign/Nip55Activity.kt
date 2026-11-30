@@ -76,9 +76,10 @@ class Nip55Activity : ComponentActivity() {
                     .background(Vault.Surface, RoundedCornerShape(20.dp)).border(1.dp, Vault.Edge, RoundedCornerShape(20.dp)).padding(22.dp),
             ) {
                 when (s) {
-                    Stage.Connect -> Ask(
+                    is Stage.Connect -> Ask(
                         "Let $label use your account?" + (if (request.several) " (${phone.label})" else ""),
-                        "It can post, like and follow as you. Anything destructive, like unfollowing everyone or deleting posts, comes to this phone first.",
+                        (if (s.messages) "It can post, like and follow as you, and read and send your messages. " else "It can post, like and follow as you. ") +
+                            "Anything destructive, like unfollowing everyone or deleting posts, comes to this phone first.",
                         "Remove it under Apps and sites in $appName any time.",
                         no = "Don't connect", yes = "Use it with $label",
                     ) { confirm(); request.connect() }
