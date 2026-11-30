@@ -527,7 +527,7 @@ internal fun AccountScreen(phone: Phone, ui: Ui, onScan: () -> Unit, start: Stri
         item { Muted("Press and hold a device to rename it.") }
         if (ui.needsCycle) item {
             Column {
-                Text("A blocked device still holds a piece that fits with the others. Cycle your keys to end that for good. Your account stays the same.", color = Vault.AmberText, style = MaterialTheme.typography.bodySmall)
+                Text("A blocked device still holds a piece that works with your box. Cycle your keys to end that for good. Your account stays the same.", color = Vault.AmberText, style = MaterialTheme.typography.bodySmall)
                 TextButton({ phone.cycle() }, contentPadding = PaddingValues(0.dp)) { Text("Cycle my keys, with my fingerprint", color = Vault.Accent) }
             }
         }
@@ -1134,7 +1134,7 @@ private fun copySecret(context: android.content.Context, label: String, text: St
 private fun pasted(context: android.content.Context): String =
     context.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
 
-/** Blocking another device: one press, then the keys are cycled with your fingerprint so its piece fits nothing. */
+/** Blocking another device: one press, then the keys are cycled with your fingerprint so its piece no longer works with the box. */
 @Composable
 private fun ReportLostSheet(d: cc.aaro.cosign.Member, phone: Phone) {
     BackHandler { phone.cancelReportLost() }
@@ -1145,8 +1145,10 @@ private fun ReportLostSheet(d: cc.aaro.cosign.Member, phone: Phone) {
         ) {
             Text("Report ${d.name} lost?", style = MaterialTheme.typography.titleLarge, color = Kk.Text)
             Spacer(Modifier.height(10.dp))
-            Text("It is blocked at once: your box stops helping it, so it can't sign or read anything. Then your keys are cycled with your fingerprint, and what it holds stops fitting. Your account stays the same.",
+            Text("It is blocked at once: your box stops working with it. Then your keys are cycled with your fingerprint, and its piece no longer works with your box. Your account stays the same.",
                 style = MaterialTheme.typography.bodyMedium, color = Kk.Muted)
+            Spacer(Modifier.height(6.dp))
+            Text("If it still kept your whole key, it can still sign as you, and only moving to a new account ends that.", style = MaterialTheme.typography.bodySmall, color = Kk.Muted)
             Spacer(Modifier.height(6.dp))
             Text("If you find it before the keys are cycled, you can unblock it. After that, add it again as a new device.", style = MaterialTheme.typography.bodySmall, color = Kk.Muted)
             Spacer(Modifier.height(20.dp))

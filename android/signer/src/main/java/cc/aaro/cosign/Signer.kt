@@ -1118,7 +1118,7 @@ class Signer(private val context: Context, val slot: String = "0") {
 
     fun askReportLost(d: Member) = ui.update { it.copy(reporting = d) }
     fun cancelReportLost() = ui.update { it.copy(reporting = null) }
-    /** Block a device (one press, no fingerprint), then cycle the keys so its piece fits nothing (fingerprint). */
+    /** Block a device (one press, no fingerprint), then cycle the keys so its piece no longer works with the box (fingerprint). A whole key it kept still signs. */
     fun confirmReportLost() {
         val d = ui.value.reporting ?: return
         val pk = d.pk ?: return
@@ -1129,7 +1129,7 @@ class Signer(private val context: Context, val slot: String = "0") {
             note("Blocked ${d.name}", "denied")
             ui.update { it.copy(needsCycle = true, working = "Cycling your keys…") }
             Device.cycle(me, h, fp("Cycle your keys"), send(h))
-            note("Cycled your keys: ${d.name}'s piece no longer fits", "approved")
+            note("Cycled your keys: ${d.name}'s piece no longer works with your box", "approved")
         }
     }
     /** Cycle the keys by itself: after a block whose cycle was cancelled, or one made from another device. */

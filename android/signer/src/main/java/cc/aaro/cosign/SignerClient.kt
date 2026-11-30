@@ -198,7 +198,7 @@ class Phone internal constructor(val slot: String, private val signer: () -> ISi
     fun confirmAddDevice() = act("confirmAddDevice")
     fun cancelAddDevice() = act("cancelAddDevice")
     fun askReportLost(d: Member) = act("askReportLost", d.idx.toString())
-    /** Cycle the keys, so a blocked device's piece fits nothing. Fingerprint. */
+    /** Cycle the keys, so a blocked device's piece no longer works with the box. Fingerprint. */
     fun cycle() = act("cycle")
     /** Fingerprint. */
     fun unblock(d: Member) = act("unblock", d.pk)
