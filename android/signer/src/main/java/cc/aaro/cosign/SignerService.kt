@@ -176,6 +176,8 @@ class SignerService : Service() {
             "connectScopes" -> (text ?: "").split(',').let { s.setConnectScopes("lists" in it, "dms" in it) }
             "siteScopes" -> (text ?: "").split('|', limit = 2).let { p -> val f = p.getOrNull(1).orEmpty().split(','); s.setSiteScopes(p[0], "lists" in f, "dms" in f) }
             "confirmConnect" -> s.confirmConnect(text)
+            // "pick\nlists,dms\ncode", from the in-app browser (Phone.connectSite).
+            "connectSite" -> (text ?: return).split('\n', limit = 3).takeIf { it.size == 3 }?.let { p -> val f = p[1].split(','); s.connectSite(p[2], p[0].ifEmpty { null }, "lists" in f, "dms" in f) }
             "closeConnect" -> s.closeConnect()
             "connectInBackground" -> s.connectInBackground = flag
             "confirmAddDevice" -> s.confirmAddDevice()

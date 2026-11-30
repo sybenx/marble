@@ -170,6 +170,13 @@ class Phone internal constructor(val slot: String, private val signer: () -> ISi
     /** A signed-in site's "Read your private lists" and "Read and send DMs", from its sheet. */
     fun setSiteScopes(site: Site, lists: Boolean, dms: Boolean) = act("siteScopes", site.pk + "|" + listOfNotNull("lists".takeIf { lists }, "dms".takeIf { dms }).joinToString(","))
     fun closeConnect() = act("closeConnect")
+    /**
+     * Sign a site in from the in-app browser, which already asked you: the nostrconnect [code] its page showed (named after
+     * the page's verified origin). [pick] "new" gives a site new to this account an account of its own; [lists] and [dms]
+     * are its two switches. No sign-in card to answer: the signer goes straight to "Telling …", then done or why not.
+     */
+    fun connectSite(code: String, pick: String?, lists: Boolean, dms: Boolean) =
+        act("connectSite", pick.orEmpty() + "\n" + listOfNotNull("lists".takeIf { lists }, "dms".takeIf { dms }).joinToString(",") + "\n" + code)
     /** The five digits this phone shows were compared with the site's. */
     fun digits(same: Boolean) = act("digits", flag = same)
     /**

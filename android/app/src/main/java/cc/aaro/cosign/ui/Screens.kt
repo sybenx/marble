@@ -109,7 +109,7 @@ fun App(phone: Phone, ui: Ui) {
         }
         // With several keys, every question says which one it's about.
         val which = if (CosignApp.instance.accounts.all.count { it.isMember } > 1) phone.label else null
-        ui.connect?.takeUnless(cc.aaro.cosign.web.WebSignIn::hides)?.let { ConnectSheet(it, which, { pick, lists, dms -> phone.setConnectScopes(lists, dms); phone.confirmConnect(pick) }, phone::digits, phone::closeConnect) }
+        ui.connect?.let { ConnectSheet(it, which, { pick, lists, dms -> phone.setConnectScopes(lists, dms); phone.confirmConnect(pick) }, phone::digits, phone::closeConnect) }
         ui.joinText?.let { JoinTextSheet(it, phone::closeJoinText) }
         ui.loginAsk?.let { LoginSheet(it, { phone.confirmConnect() }, phone::closeConnect) }
         ui.move?.let { KeyMoveScreen(it, phone) }

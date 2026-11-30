@@ -1199,10 +1199,8 @@ class Signer(private val context: Context, val slot: String = "0") {
     private var connecting: PairingParams? = null
     private var connectPasted = false
     private var digitsAnswer: CompletableFuture<Boolean>? = null
-    /** A nostrconnect:// code waiting for a yes: the site's key, its relays, its secret. */
-    private var nostrConnect: Triple<String, List<String>, String>? = null
-    /** That code's `device=` label (Keykin SPEC 11.5), and whether it was pasted. */
-    private var nostrConnectDevice: String? = null
+    /** A nostrconnect:// code waiting for a yes. */
+    private var nostrConnect: NostrConnectCode? = null
     /** The sign-in is finishing while you're back in the app that asked. */
     @Volatile var connectInBackground = false
 
@@ -1335,37 +1333,58 @@ class Signer(private val context: Context, val slot: String = "0") {
         ui.update { it.copy(connect = null, loginAsk = null) }
     }
 
-    /** [accountPage]: the code that carried this link was marked as a Keykin account page's. */
-    private fun scannedNostrConnect(text: String, accountPage: Boolean = false) {
+    /**
+     * A nostrconnect:// code, read: the site's key, its relays and secret, its `device=` label (Keykin SPEC 11.5), what
+     * the site says it is (its web address if it gave one, else its name), its `url`, and whether it asks to decrypt.
+     */
+    private class NostrConnectCode(val client: String, val relays: List<String>, val secret: String, val device: String?, val site: String, val url: String?, val wantsLists: Boolean)
+    /** [text] read, or the plain words for what's wrong with it. */
+    private fun readNostrConnect(text: String): Pair<NostrConnectCode?, String?> {
+        if (!isMember) return null to "Set up your account on this phone first."
         val uri = Uri.parse(text.replaceFirst(Regex("^nostrconnect:(?!//)"), "nostrconnect://"))
         val client = uri.host?.lowercase()
         val relayList = uri.getQueryParameters("relay").filter { it.startsWith("wss://") || (debuggable && it.startsWith("ws://")) }
         val secret = uri.getQueryParameter("secret")
-        when {
-            !isMember -> ui.update { it.copy(error = "Set up your account on this phone first.") }
-            !isHex32(client) || relayList.isEmpty() || secret.isNullOrBlank() -> ui.update { it.copy(error = "That nostrconnect code is incomplete. Ask the site for a new one.") }
-            usedCode(client!!) -> ui.update { it.copy(error = "You've already used that code. Ask the site for a new one.") }
-            else -> {
-                // What the site says it is: its web address if it gave one, else its name.
-                val site = uri.getQueryParameter("url")?.let { Uri.parse(it).let { u -> u.host?.let { h -> if (u.port > 0) "$h:${u.port}" else h } } }
-                    ?: uri.getQueryParameter("name")?.take(40)?.trim()?.ifBlank { null } ?: "This app"
-                nostrConnect = Triple(client, relayList, secret); nostrConnectDevice = uri.getQueryParameter("device"); connecting = null; pendingLogin = null
-                choice = siteChoice(uri.getQueryParameter("url"), accountPage || SiteChoice.marked(text))
-                // "Read your private lists" starts on when the site asks for decrypting (NIP-46 perms); DMs never do.
-                val wants = SiteScopes.asksLists(uri.getQueryParameter("perms"))
-                ui.update { it.copy(error = null, connect = confirmCard(site, choice).copy(wantsLists = wants)) }
-            }
-        }
+        if (!isHex32(client) || relayList.isEmpty() || secret.isNullOrBlank()) return null to "That nostrconnect code is incomplete. Ask the site for a new one."
+        if (usedCode(client!!)) return null to "You've already used that code. Ask the site for a new one."
+        val url = uri.getQueryParameter("url")
+        val site = url?.let { Uri.parse(it).let { u -> u.host?.let { h -> if (u.port > 0) "$h:${u.port}" else h } } }
+            ?: uri.getQueryParameter("name")?.take(40)?.trim()?.ifBlank { null } ?: "This app"
+        // "Read your private lists" starts on when the site asks for decrypting (NIP-46 perms); DMs never do.
+        return NostrConnectCode(client, relayList, secret, uri.getQueryParameter("device"), site, url, SiteScopes.asksLists(uri.getQueryParameter("perms"))) to null
+    }
+    /** [accountPage]: the code that carried this link was marked as a Keykin account page's. */
+    private fun scannedNostrConnect(text: String, accountPage: Boolean = false) {
+        val (nc, wrong) = readNostrConnect(text)
+        if (nc == null) return ui.update { it.copy(error = wrong) }
+        nostrConnect = nc; connecting = null; pendingLogin = null
+        choice = siteChoice(nc.url, accountPage || SiteChoice.marked(text))
+        ui.update { it.copy(error = null, connect = confirmCard(nc.site, choice).copy(wantsLists = nc.wantsLists)) }
     }
     private fun confirmNostrConnect(place: String? = null, lists: Boolean = false, dms: Boolean = false) {
-        val (client, relays, secret) = nostrConnect ?: return
-        val origin = ui.value.connect?.origin ?: "a site"
-        useCode(client)
-        ui.update { it.copy(connect = Connect(origin, Connect.Stage.WORKING, "Telling $origin…")) }
+        val nc = nostrConnect ?: return
+        nostrConnect = null
+        acceptNostrConnect(nc, ui.value.connect?.origin ?: "a site", place, lists, dms, if (connectPasted) "paste" else "scan")
+    }
+    private fun acceptNostrConnect(nc: NostrConnectCode, origin: String, place: String?, lists: Boolean, dms: Boolean, how: String) {
+        useCode(nc.client)
+        ui.update { it.copy(error = null, connect = Connect(origin, Connect.Stage.WORKING, "Telling $origin…")) }
         work.execute {
-            try { place?.let { childFor(it) }; sites.acceptNostrConnect(client, relays, secret, origin, place, lists, dms, if (connectPasted) "paste" else "scan", nostrConnectDevice); nostrConnect = null; finishConnect(origin, Outcome.DELIVERED, place != null); held?.let { pointerCheck(it) } }
-            catch (e: Exception) { nostrConnect = null; failConnect(origin, why(e)) }
+            try { place?.let { childFor(it) }; sites.acceptNostrConnect(nc.client, nc.relays, nc.secret, origin, place, lists, dms, how, nc.device); finishConnect(origin, Outcome.DELIVERED, place != null); held?.let { pointerCheck(it) } }
+            catch (e: Exception) { failConnect(origin, why(e)) }
         }
+    }
+
+    /**
+     * A site signing in from the in-app browser, which already asked you (its own sheet): the nostrconnect [code] its
+     * page showed, with the WebView's verified origin as the code's `url`. Straight to the sign-in, with no card of its
+     * own to answer. [pick] "new": a site new to this account gets an account of its own; otherwise the main account
+     * (SiteChoice). [lists], [dms]: the two switches the browser's sheet had.
+     */
+    fun connectSite(code: String, pick: String?, lists: Boolean, dms: Boolean) {
+        val (nc, wrong) = readNostrConnect(code.trim())
+        if (nc == null) return ui.update { it.copy(error = wrong) }
+        acceptNostrConnect(nc, nc.site, placeFor(siteChoice(nc.url, SiteChoice.marked(code)), pick), lists, dms, "scan")
     }
 
     /** Log a browser in to the box's page, from the code that page shows. Fingerprint. */

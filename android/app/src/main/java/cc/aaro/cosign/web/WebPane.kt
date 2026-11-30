@@ -620,7 +620,6 @@ fun WebPane(state: WebPaneState, phone: Phone, current: Boolean, onReview: () ->
 @Composable
 fun WebPrompts(state: WebPaneState, phone: Phone) {
     val ui by phone.ui.collectAsState()
-    val account = remember(phone) { CosignSiteAccount.of(phone) }
     state.signIn?.let { ask ->
         val label = ask.site.label
         val replacing = PaneGrants.of(LocalContext.current).toReplace(phone.slot, label, ui.sites, WebRules.clientOf(ask.code))
@@ -630,7 +629,7 @@ fun WebPrompts(state: WebPaneState, phone: Phone) {
         var lists by remember(ask) { mutableStateOf(ask.site.asksLists) }
         var dms by remember(ask) { mutableStateOf(false) }
         val switches: @Composable () -> Unit = { cc.aaro.cosign.ui.SiteScopeSwitches(lists, dms, { lists = it }, { dms = it }) }
-        val done = { pick: String? -> state.signIn = null; account.connectSite(ask.site.origin, ask.code, pick, lists, dms) }
+        val done = { pick: String? -> state.signIn = null; SiteSignIn.connect(phone, ask.site.origin, ask.code, pick, lists, dms) }
         when (PaneChoice.decide(ask.site.origin, ui.sites, replacing)) {
             // A site new to this account: an account of its own is the main choice, the main account the small one.
             PaneChoice.ASK -> SitePrompt("Sign in to $label?", "A new account is made just for this site, empty to start. Nothing from your main account goes with it. Anything destructive comes to this phone first.",
