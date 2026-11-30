@@ -22,7 +22,7 @@ import java.util.concurrent.FutureTask
  * The signer process's door, and its only one for the main process (bound, not exported).
  * The UI's actions come in by name and run on this process's main thread, as they did when
  * the UI called [Signer] directly. Each account's state goes out with its secrets taken out
- * ([forUi]); the paper backup's code and a taken-out key are shown by the app, here ([Cosign.Host.reveal]).
+ * ([forUi]); a bunker link and the whole key are shown by the app, here ([Cosign.Host.reveal]).
  */
 class SignerService : Service() {
     private val signers get() = Cosign.signers
@@ -65,8 +65,8 @@ class SignerService : Service() {
     private fun state(s: Signer, u: Ui): (ISignerClient) -> Unit {
         val bytes = Wire.write(forUi(u))
         val label = s.label
-        val needsPaper = s.needsPaper
-        return { it.state(s.slot, bytes, label, needsPaper) }
+        val needsSecondDevice = s.needsSecondDevice
+        return { it.state(s.slot, bytes, label, needsSecondDevice) }
     }
 
     private fun send(call: (ISignerClient) -> Unit) = out.execute {
@@ -101,7 +101,7 @@ class SignerService : Service() {
             main.post { signers.signer(slot)?.importKey(secret) ?: secret.fill(' ') }
         }
 
-        // Blocks for a few seconds (your servers sign too): the UI calls it off its main thread.
+        // Blocks for a few seconds (the box may sign too): the UI calls it off its main thread.
         override fun signOwn(slot: String, event: String, approved: Boolean): Bundle = Bundle().apply {
             try {
                 val s = signers.signer(slot) ?: error("no account $slot")
@@ -115,7 +115,7 @@ class SignerService : Service() {
             }
         }
 
-        // Blocks (a server takes part in the shared secret): the UI calls it off its main thread.
+        // Blocks (the box may take part in the shared secret): the UI calls it off its main thread.
         override fun nip44Own(slot: String, text: String, encrypt: Boolean): String? = try {
             signers.signer(slot)?.nip44Self(text, encrypt)
         } catch (e: Exception) { null }
@@ -165,7 +165,6 @@ class SignerService : Service() {
             "refresh" -> Thread { s.refresh() }.start()
             "cancelJoin" -> s.cancelJoin()
             "scanned" -> s.scanned(text ?: "")
-            "pastedBackup" -> s.pastedBackup(text ?: "")
             "clearError" -> s.clearError()
             "showError" -> s.showError(text ?: "")
             "lockMissing" -> s.lockMissing()
@@ -174,8 +173,6 @@ class SignerService : Service() {
             "switch" -> s.decideSwitch(text ?: return)
             // The app is in front: a fingerprint prompt that was blocked in the background comes up now.
             "surface" -> Chip.reshow(this@SignerService)
-            "decideBatch" -> s.decideBatch(text ?: return, flag)
-            "cancelDeletion" -> s.cancelDeletion(text ?: return)
             "connectScopes" -> (text ?: "").split(',').let { s.setConnectScopes("lists" in it, "dms" in it) }
             "siteScopes" -> (text ?: "").split('|', limit = 2).let { p -> val f = p.getOrNull(1).orEmpty().split(','); s.setSiteScopes(p[0], "lists" in f, "dms" in f) }
             "confirmConnect" -> s.confirmConnect(text)
@@ -195,8 +192,7 @@ class SignerService : Service() {
             "seen" -> s.seen(text ?: return)
             "checkLists" -> s.checkListsSoon()
             "repost" -> u.deleted.firstOrNull { it.id == text }?.let(s::repost)
-            "removeFuture" -> u.future.firstOrNull { it.id == text }?.let(s::removeFuture)
-            "takeOutViaServers" -> s.takeOutViaServers()
+            "showWholeKey" -> s.showWholeKey()
             "closeTakeOut" -> s.closeTakeOut()
             // The whole key, or a bunker link, is ready: show it here, never in the UI's process.
             "reveal" -> if (u.bunker != null || u.takeOut?.stage == TakeOut.Stage.SHOWING) Cosign.host.reveal(this, s.slot)

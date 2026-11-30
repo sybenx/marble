@@ -5,9 +5,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * The keys on this phone, each a [Signer] of its own: its own shares, servers, sites,
+ * The keys on this phone, each a [Signer] of its own: its own key or piece, box, sites,
  * history and relay connection, so adding a key never touches another. One is on
- * screen at a time; all of them answer their servers all the time.
+ * screen at a time; all of them answer their sites and apps all the time.
  *
  * Signer process only. The UI's view of the same list is [Accounts].
  */

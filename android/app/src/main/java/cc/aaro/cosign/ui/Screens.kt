@@ -58,13 +58,10 @@ import androidx.compose.ui.unit.dp
 import cc.aaro.cosign.AccountPassword
 import cc.aaro.cosign.Ask
 import cc.aaro.cosign.Change
-import cc.aaro.cosign.BatchAsk
 import cc.aaro.cosign.Connect
 import cc.aaro.cosign.CosignApp
 import cc.aaro.cosign.Deleted
-import cc.aaro.cosign.Deleting
 import cc.aaro.cosign.SiteSummary
-import cc.aaro.cosign.Future
 import cc.aaro.cosign.Line
 import cc.aaro.cosign.Offer
 import cc.aaro.cosign.Phone
@@ -141,7 +138,7 @@ private fun TakeOutEntry(phone: Phone, onScan: () -> Unit) {
         if (open) {
             Muted("This forms your whole secret key (nsec) on this phone and shows it, so you can use it elsewhere or keep it as a backup. It needs your fingerprint, and your box hands over its piece for it. This is the only time a whole key exists.")
             Spacer(Modifier.height(8.dp))
-            TextButton({ phone.takeOutViaServers() }, contentPadding = PaddingValues(0.dp)) { Text("Show my secret key, with my fingerprint", color = Vault.Danger) }
+            TextButton({ phone.showWholeKey() }, contentPadding = PaddingValues(0.dp)) { Text("Show my secret key, with my fingerprint", color = Vault.Danger) }
         }
     }
 }
@@ -871,15 +868,6 @@ internal fun accountName(p: Phone) = p.ui.value.member?.group?.groupX?.let { cc.
 @Composable private fun Muted(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = Vault.Muted)
 
 @Composable
-internal fun FutureCard(f: Future, onRemove: () -> Unit) = Card(Vault.AmberEdge, Vault.AmberGround) {
-    Text("Dated in the future", style = MaterialTheme.typography.labelMedium, color = Vault.AmberText)
-    Spacer(Modifier.height(4.dp))
-    Text(f.text, style = MaterialTheme.typography.bodyMedium, color = Vault.Text)
-    Spacer(Modifier.height(14.dp))
-    Button(onRemove, Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(Vault.Amber, Vault.OnAmber)) { Text("Remove it", fontWeight = FontWeight.SemiBold) }
-}
-
-@Composable
 /** [quiet]: on home, no ticking seconds (home-rules.md: no counts). */
 internal fun AskCard(ask: Ask, now: Long, quiet: Boolean = false, onSwitch: (() -> Unit)? = null, onDecide: (Boolean) -> Unit) = Card(Vault.AmberEdge, Vault.AmberGround) {
     val left = ((ask.expiresAt - now) / 1000).coerceAtLeast(0)
@@ -958,31 +946,6 @@ private fun SiteGroup(origin: String, grants: List<Site>, onRemove: (Site) -> Un
         Text(c.text, style = MaterialTheme.typography.bodySmall, color = Vault.Text, modifier = Modifier.weight(1f))
         TextButton({ onUndoOne(c) }) { Text("Undo", color = Vault.Accent) }
     }
-}
-
-@Composable
-internal fun DeletingCard(d: Deleting, now: Long, quiet: Boolean = false, onUndo: () -> Unit) = Card(Vault.Line, Vault.Surface) {
-    val left = ((d.until - now) / 1000).coerceAtLeast(0)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(if (quiet) "Deleting posts for ${d.by.removePrefix("https://")}" else "Deleting ${d.count} post${if (d.count == 1) "" else "s"} for ${d.by.removePrefix("https://")}", style = MaterialTheme.typography.titleSmall, color = Vault.Text)
-            Text(if (quiet) "A copy is kept here" else "in ${left}s · a copy is kept here", style = MaterialTheme.typography.bodySmall, color = Vault.Muted)
-        }
-        Button(onUndo, colors = ButtonDefaults.buttonColors(Vault.Accent, Vault.Ground)) { Text("Undo") }
-    }
-}
-
-@Composable
-internal fun BatchCard(b: BatchAsk, now: Long, quiet: Boolean = false, onDecide: (Boolean) -> Unit) = Card(Vault.AmberEdge, Vault.AmberGround) {
-    val left = ((b.expiresAt - now) / 1000).coerceAtLeast(0)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(question(b.text), style = MaterialTheme.typography.titleMedium, color = Vault.Text, modifier = Modifier.weight(1f))
-        if (!quiet) Text("${left}s", fontFamily = PlexMono, color = Vault.AmberText, style = MaterialTheme.typography.bodySmall)
-    }
-    Spacer(Modifier.height(6.dp))
-    Text("${b.by.removePrefix("https://")} asked. A deletion can't be fully taken back; a copy is kept here, so you can post them again.", style = MaterialTheme.typography.bodySmall, color = Vault.Muted)
-    Spacer(Modifier.height(14.dp))
-    YesNo(onDecide)
 }
 
 @Composable
@@ -1151,9 +1114,9 @@ internal fun KeysSheet(current: Phone, onClose: () -> Unit) {
     }
 }
 
-/** One device and one box: a card at the top until there is a second device. (The old paper backup's nudge; paper is not decided for Keykin yet.) */
+/** One device and one box: a card at the top until there is a second device. */
 @Composable
-internal fun PaperCard(phone: Phone) = Card(Vault.AmberEdge, Vault.AmberGround) {
+internal fun SecondDeviceCard(phone: Phone) = Card(Vault.AmberEdge, Vault.AmberGround) {
     Text("Add a second device", style = MaterialTheme.typography.titleMedium, color = Vault.AmberText)
     Spacer(Modifier.height(4.dp))
     Text("Your account is on this phone and your box only. If you lose this phone, you can't get it back. Add another device under Devices and backup.", color = Vault.Text, style = MaterialTheme.typography.bodyMedium)
@@ -1166,7 +1129,7 @@ private fun copySecret(context: android.content.Context, label: String, text: St
     context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
 }
 
-/** What's on the clipboard, as text (the paper backup's code, pasted from a password manager). */
+/** What's on the clipboard, as text (a code pasted from a password manager or another app). */
 private fun pasted(context: android.content.Context): String =
     context.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
 

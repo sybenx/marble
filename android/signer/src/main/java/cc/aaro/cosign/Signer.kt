@@ -80,8 +80,6 @@ class Signer(private val context: Context, val slot: String = "0") {
     private fun named(base: String) = if (slot == "0") base else "$base.$slot"
     interface Listener {
         fun onAsk(ask: Ask); fun onAskGone(id: String); fun onStatus()
-        fun onDeleting(d: Deleting) {}; fun onDeletingGone(batch: String) {}
-        fun onBatch(b: BatchAsk) {}; fun onBatchGone(batch: String) {}
         /** Something to say while the app isn't on screen (a sign-in that didn't go through). A tap opens [open] ("changes": Recent changes), or the app. */
         fun onNotice(title: String, text: String, open: String? = null) {}
         /** Something hard to undo waits for Yes or No: shown with both as buttons. */
@@ -99,8 +97,8 @@ class Signer(private val context: Context, val slot: String = "0") {
     /** Which account this is, for a notification or a list: its npub, shortened. */
     val label get() = ui.value.member?.group?.npub?.let { if (it.length > 20) it.take(12) + "…" + it.takeLast(6) else it } ?: "New key"
     val isMember get() = ui.value.member != null
-    /** One device and one box: lose this phone and the account is gone. (The old paper backup's nudge.) */
-    val needsPaper get() = !ui.value.keptKey && (ui.value.member?.group?.members?.let { ms -> ms.count { !it.blocked } <= 2 } ?: false)
+    /** One device and one box: lose this phone and the account is gone. */
+    val needsSecondDevice get() = !ui.value.keptKey && (ui.value.member?.group?.members?.let { ms -> ms.count { !it.blocked } <= 2 } ?: false)
 
     private val prefs = context.getSharedPreferences(named("keykin-account"), Context.MODE_PRIVATE)
     private val work = Executors.newCachedThreadPool()
@@ -578,8 +576,6 @@ class Signer(private val context: Context, val slot: String = "0") {
     private var pendingInvite: Invite? = null
     private var pendingLogin: String? = null
 
-    /** A paper backup's code was pasted. Keykin v2 has no paper backup yet (PLAN.md, open decision). */
-    fun pastedBackup(text: String) = scan(text, true)
     /** Whatever the camera read. */
     fun scanned(text: String) = scan(text, false)
     /** The same, for a code that was copied and pasted: a site's code is then checked by comparing digits. */
@@ -1149,7 +1145,7 @@ class Signer(private val context: Context, val slot: String = "0") {
     }
 
     /** Form the whole key on this phone and show it (the old "take my account out"). The only place an nsec exists. */
-    fun takeOutViaServers() {
+    fun showWholeKey() {
         if (held == null) {
             val k0 = localKey() ?: return
             k0.fill(0)
@@ -2236,14 +2232,6 @@ class Signer(private val context: Context, val slot: String = "0") {
             } catch (e: Exception) { ui.update { it.copy(error = "Couldn't take that back: ${why(e)}") } }
         }
     }
-
-    // --- Kept for the screens and services that still call them; nothing in Keykin v2 feeds them ----
-
-    fun decideBatch(batch: String, approve: Boolean) {}
-    fun cancelDeletion(batch: String) {}
-    fun removeFuture(f: Future) {}
-    /** ntfy woke the old servers' approvals. Nothing sends one now: the service keeps this phone listening. */
-    fun setPushEndpoint(url: String?) {}
 
     private fun note(text: String, kind: String = "info") {
         ui.update { it.copy(log = (listOf(Line(System.currentTimeMillis(), text, kind)) + it.log).take(60)) }

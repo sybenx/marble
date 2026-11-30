@@ -6,5 +6,5 @@ oneway interface ISignerClient {
     void accounts(in String[] slots, String active);
 
     /** One account's state: a serialized Ui with every secret taken out (SignerService.forUi). */
-    void state(String slot, in byte[] ui, String label, boolean needsPaper);
+    void state(String slot, in byte[] ui, String label, boolean needsSecondDevice);
 }

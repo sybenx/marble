@@ -225,7 +225,7 @@ class Nip55Request(private val activity: Activity) {
                 later(q) { answer(q, "result" to signed.sig, "signature" to signed.sig, "event" to signed.toJson()) }
             } catch (e: NeedsApproval) {
                 val g = phone.appGrant(q.pkg)
-                later(q) { current.value = Stage.Approve(e.what, e.level, g != null && phone.offersSwitch(g, ev)) } // your server saw what this phone missed
+                later(q) { current.value = Stage.Approve(e.what, e.level, g != null && phone.offersSwitch(g, ev)) } // the box saw what this phone missed
             } catch (_: Revoked) {
                 later(q) { current.value = Stage.Connect() }
             } catch (e: Exception) {

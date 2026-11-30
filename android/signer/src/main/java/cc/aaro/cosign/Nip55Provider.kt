@@ -8,13 +8,13 @@ import android.net.Uri
 
 /**
  * Android signer, in the background (NIP-55's Content Resolver): apps you've connected
- * ask here and get an answer without Cosign opening. Kept in bounds, invisibly, by [Nip55Guard]: a no you gave an app
+ * ask here and get an answer without Marble opening. Kept in bounds, invisibly, by [Nip55Guard]: a no you gave an app
  * holds, an app with another signing certificate than it connected with is refused, each app has one request at a
  * time with a time limit, and an app signing a great many things at once is paused with one quiet notification. Everyday signing answers at once.
  * Anything that needs you (an app not connected yet, something destructive, the first
  * time an app wants your messages) answers null, and the app opens its NIP-55 activity ([Nip55Request]) instead.
  * A message that doesn't open with this account's key answers "rejected": there is nothing
- * for you to say about it, and an app that reads a stack of them must not open Cosign once
+ * for you to say about it, and an app that reads a stack of them must not open Marble once
  * for each.
  */
 class Nip55Provider : ContentProvider() {
@@ -63,7 +63,7 @@ class Nip55Provider : ContentProvider() {
             }
         } catch (e: Exception) {
             if (e !is NeedsApproval) ErrorLog.record("provider", e, "app" to pkg, "type" to type)
-            null // NeedsApproval, a removed app, or servers out of reach: the app opens Cosign, which says which
+            null // NeedsApproval, a removed app, or the box out of reach: the app opens Marble, which says which
         }
     }
 
@@ -120,7 +120,7 @@ class Nip55Provider : ContentProvider() {
 /**
  * The message itself is the trouble: it isn't to this account, or it's damaged (NIP-44's MAC or
  * padding, NIP-04's padding or base64). Asking again, or asking you, can't change that. Your
- * servers being away or an app losing its access are not this; those still go to the sheet.
+ * box being away or an app losing its access are not this; those still go to the sheet.
  */
 internal fun unreadable(e: Throwable): Boolean =
     (e is cc.aaro.keykin.core.KeykinException && e.code == "bad_message") ||

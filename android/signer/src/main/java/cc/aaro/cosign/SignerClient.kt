@@ -36,10 +36,10 @@ class Accounts(private val context: Context) {
             known.value = true
         }
 
-        override fun state(slot: String, ui: ByteArray, label: String, needsPaper: Boolean) {
+        override fun state(slot: String, ui: ByteArray, label: String, needsSecondDevice: Boolean) {
             val p = at(slot)
             p.label = label
-            p.needsPaper = needsPaper
+            p.needsSecondDevice = needsSecondDevice
             p.ui.value = try { Wire.read(ui) } catch (e: Exception) { Log.w(TAG, "state: $e"); return }
             p.heard.value = true
         }
@@ -107,7 +107,7 @@ class Phone internal constructor(val slot: String, private val signer: () -> ISi
     /** Which key this is, for a list: its npub, shortened (from the signer, with each state). */
     @Volatile var label = "New key"; internal set
     /** One device and one box: lose this phone and the account is gone. */
-    @Volatile var needsPaper = false; internal set
+    @Volatile var needsSecondDevice = false; internal set
     val isMember get() = ui.value.member != null
 
     /** A sign-in you said yes to finishes in the background; a failure is a notification. */
@@ -139,7 +139,6 @@ class Phone internal constructor(val slot: String, private val signer: () -> ISi
     fun closeJoinText() = act("closeJoinText")
     /** Ask the box again who is in the account. */
     fun refresh() = act("refresh")
-    fun pastedBackup(text: String) = act("pastedBackup", text)
     /** The nsec typed in: straight to the signer, which reads it and wipes it. Wipes [chars] here. */
     fun importKey(chars: CharArray) {
         try { signer()?.importKey(slot, chars) ?: Log.w("CosignClient", "importKey: the signer isn't connected") } catch (e: Exception) { Log.w("CosignClient", "importKey: $e") }
@@ -160,12 +159,10 @@ class Phone internal constructor(val slot: String, private val signer: () -> ISi
     fun lockMissing() = act("lockMissing")
     fun leave() = act("leave")
 
-    // Approvals, deletions, sign-ins.
+    // Approvals and sign-ins.
     fun decide(id: String, approve: Boolean) = act("decide", id, approve)
     /** "Switch to a new key" on a question that offers it ([Ask.switch]). */
     fun decideSwitch(id: String) = act("switch", id)
-    fun decideBatch(batch: String, approve: Boolean) = act("decideBatch", batch, approve)
-    fun cancelDeletion(batch: String) = act("cancelDeletion", batch)
     /** Yes to a site's sign-in. [pick] "new": a site new to this account gets an account of its own; otherwise the main account. */
     /** The sign-in card's two switches, for the [confirmConnect] that follows. */
     fun setConnectScopes(lists: Boolean, dms: Boolean) = act("connectScopes", listOfNotNull("lists".takeIf { lists }, "dms".takeIf { dms }).joinToString(","))
@@ -220,20 +217,19 @@ class Phone internal constructor(val slot: String, private val signer: () -> ISi
     /** Ask your relays now for changes to your lists made elsewhere (the signer also does every 30 minutes). */
     fun checkLists() = act("checkLists")
     fun repost(d: Deleted) = act("repost", d.id)
-    fun removeFuture(f: Future) = act("removeFuture", f.id)
 
     // Forming the whole key.
     /** Form the whole key on this phone and show it. Fingerprint. */
-    fun takeOutViaServers() = act("takeOutViaServers")
+    fun showWholeKey() = act("showWholeKey")
     fun closeTakeOut() = act("closeTakeOut")
     /** The whole key or a bunker link is ready ([ui] says so, without it): the signer shows it, over this app. */
     fun reveal() = act("reveal")
     /** The app has come to the front: what waits on the person (a blocked fingerprint prompt) comes up over it. */
     fun surface() = act("surface")
 
-    // Cosign's own actions (a like, a follow).
+    // Marble's own actions (a like, a follow).
 
-    /** Sign something you did in Cosign itself. Blocks for a few seconds; never call on the main thread. */
+    /** Sign something you did in Marble itself. Blocks for a few seconds; never call on the main thread. */
     fun signOwn(ev: Event, approved: Boolean = false): Event {
         val s = signer() ?: throw IllegalStateException("$appName's signer isn't running")
         val r = s.signOwn(slot, ev.toJson(), approved)
@@ -245,7 +241,7 @@ class Phone internal constructor(val slot: String, private val signer: () -> ISi
     /**
      * Encrypt or decrypt your own app data with your own account (NIP-44 to self). The other
      * side is always your account, so this reads nothing but what it wrote. Blocks for a few
-     * seconds, as a server takes part: never call it on the main thread. Null if it failed.
+     * seconds, as the box may take part: never call it on the main thread. Null if it failed.
      */
     fun nip44Self(text: String, encrypt: Boolean): String? = try { signer()?.nip44Own(slot, text, encrypt) } catch (e: Exception) { null }
 

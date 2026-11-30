@@ -30,10 +30,6 @@ class CosignService : Service() {
         override fun onAsk(ask: Ask) = ask(p, ask)
         override fun onAskGone(id: String) = NotificationManagerCompat.from(this@CosignService).cancel(id.hashCode())
         override fun onStatus() = status()
-        override fun onDeleting(d: Deleting) = deleting(p, d)
-        override fun onDeletingGone(batch: String) = NotificationManagerCompat.from(this@CosignService).cancel(("del" + batch).hashCode())
-        override fun onBatch(b: BatchAsk) = batch(p, b)
-        override fun onBatchGone(batch: String) = NotificationManagerCompat.from(this@CosignService).cancel(("batch" + batch).hashCode())
         override fun onNotice(title: String, text: String, open: String?) = notice(p, title, text, open)
         override fun onTap(t: Tap) = tap(p, t)
         override fun onTapGone(id: String) = NotificationManagerCompat.from(this@CosignService).cancel(("tap" + id).hashCode())
@@ -179,41 +175,6 @@ class CosignService : Service() {
         Intent(this, DecisionReceiver::class.java).putExtra(key, value).putExtra("approve", approve).putExtra("slot", p.slot),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
-
-    /** A deletion in its few seconds: Undo stops it. */
-    private fun deleting(p: Signer, d: Deleting) {
-        if (!canNotify()) return
-        val what = "Deleting ${d.count} post${if (d.count == 1) "" else "s"} for ${d.by}" + forKey(p)
-        val n = NotificationCompat.Builder(this, ASKS)
-            .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle(what)
-            .setContentText("A deletion can't be fully taken back. $appName keeps a copy.")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setOnlyAlertOnce(true)
-            .setTimeoutAfter((d.until - System.currentTimeMillis()).coerceAtLeast(1000))
-            .setContentIntent(openApp())
-            .addAction(NotificationCompat.Action.Builder(0, "Undo", action(p, "cancel", d.batch)).build())
-            .build()
-        NotificationManagerCompat.from(this).notify(("del" + d.batch).hashCode(), n)
-    }
-
-    /** One approval for a batch of deletions. */
-    private fun batch(p: Signer, b: BatchAsk) {
-        if (!canNotify()) return
-        val n = NotificationCompat.Builder(this, ASKS)
-            .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle(cc.aaro.cosign.ui.question(b.text) + forKey(p))
-            .setContentText("${b.by} asked")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("${b.by} asked. A deletion can't be fully taken back; $appName keeps copies."))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setTimeoutAfter((b.expiresAt - System.currentTimeMillis()).coerceAtLeast(1000))
-            .setAutoCancel(true)
-            .setContentIntent(openApp())
-            .addAction(NotificationCompat.Action.Builder(0, "Deny", action(p, "batch", b.batch, false)).build())
-            .addAction(NotificationCompat.Action.Builder(0, "Approve", action(p, "batch", b.batch, true)).setAuthenticationRequired(true).build())
-            .build()
-        NotificationManagerCompat.from(this).notify(("batch" + b.batch).hashCode(), n)
-    }
 
     /** Something hard to undo that your account page asked for: Yes and No right in the notification. */
     private fun tap(p: Signer, t: Tap) {

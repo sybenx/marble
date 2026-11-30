@@ -29,7 +29,7 @@ class Lists(context: Context, slot: String = "0") {
     /** Keep it if it's yours, signed, and newer than what's here. */
     @Synchronized fun record(e: Event, groupX: String): Boolean {
         if (e.pubkey != groupX || e.kind !in Policy.ARCHIVED || !e.verify()) return false
-        if (e.createdAt > Clock.now() + Policy.AHEAD) return false // dated ahead: never "the" version (your servers flag it)
+        if (e.createdAt > Clock.now() + Policy.AHEAD) return false // dated ahead: never "the" version (the box holds it too)
         val key = Policy.keyOf(e)
         val have = latest[key]
         if (have != null && (have.createdAt > e.createdAt || have.id == e.id)) return false
