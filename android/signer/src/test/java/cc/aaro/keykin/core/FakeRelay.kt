@@ -16,9 +16,11 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * A Nostr relay small enough for a unit test, over a real WebSocket on 127.0.0.1: it keeps every event it is
  * given, answers a REQ with the stored ones at or after its `since` (then EOSE), and passes new ones to open
- * subscriptions. Enough to see what the site signer asks for, sends and misses.
+ * subscriptions whose filter (since, kinds, authors, #p) it matches. Enough to see what the site signer asks for,
+ * sends and misses. [forward]: what a client publishes is also stored and passed on, as a real relay does, so a
+ * site and the signer can talk through it (Nip46RoundTripSmokeTest).
  */
-class FakeRelay : AutoCloseable {
+class FakeRelay(private val forward: Boolean = false) : AutoCloseable {
     private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
     val url = "ws://127.0.0.1:${server.localPort}"
     /** Every REQ filter received. */
@@ -32,7 +34,7 @@ class FakeRelay : AutoCloseable {
 
     private inner class Conn(val s: Socket) {
         val out: OutputStream = s.getOutputStream()
-        @Volatile var sub: Pair<String, Long>? = null
+        @Volatile var sub: Pair<String, JSONObject>? = null
         @Synchronized fun send(text: String) = try { frame(out, 1, text.toByteArray()) } catch (_: Exception) { }
     }
 
@@ -43,7 +45,7 @@ class FakeRelay : AutoCloseable {
     /** Drops every connection, as a relay going away does. */
     fun dropAll() { live.forEach { try { it.s.close() } catch (_: Exception) { } }; live.clear() }
     /** Stores [ev] and passes it to open subscriptions. */
-    fun publish(ev: JSONObject) { stored += ev; live.forEach { c -> c.sub?.let { (id, since) -> if (ev.getLong("created_at") >= since) c.send(JSONArray().put("EVENT").put(id).put(ev).toString()) } } }
+    fun publish(ev: JSONObject) { stored += ev; live.forEach { c -> c.sub?.let { (id, f) -> if (matches(f, ev)) c.send(JSONArray().put("EVENT").put(id).put(ev).toString()) } } }
     override fun close() { closed = true; dropAll(); try { server.close() } catch (_: Exception) { } }
 
     private fun serve(s: Socket) {
@@ -77,12 +79,22 @@ class FakeRelay : AutoCloseable {
         when (m.getString(0)) {
             "REQ" -> {
                 val f = m.getJSONObject(2); reqs += f
-                val since = f.optLong("since", 0); c.sub = m.getString(1) to since
-                for (ev in stored) if (ev.getLong("created_at") >= since) c.send(JSONArray().put("EVENT").put(m.getString(1)).put(ev).toString())
+                c.sub = m.getString(1) to f
+                for (ev in stored) if (matches(f, ev)) c.send(JSONArray().put("EVENT").put(m.getString(1)).put(ev).toString())
                 c.send(JSONArray().put("EOSE").put(m.getString(1)).toString())
             }
-            "EVENT" -> { val ev = m.getJSONObject(1); published += ev; c.send(JSONArray().put("OK").put(ev.getString("id")).put(true).put("").toString()) }
+            "EVENT" -> { val ev = m.getJSONObject(1); published += ev; c.send(JSONArray().put("OK").put(ev.getString("id")).put(true).put("").toString()); if (forward) publish(ev) }
         }
+    }
+
+    private fun matches(f: JSONObject, ev: JSONObject): Boolean {
+        fun any(a: JSONArray?, ok: (String) -> Boolean) = a == null || (0 until a.length()).any { ok(a.get(it).toString()) }
+        if (ev.getLong("created_at") < f.optLong("since", 0)) return false
+        if (!any(f.optJSONArray("kinds")) { it == ev.optInt("kind").toString() }) return false
+        if (!any(f.optJSONArray("authors")) { it == ev.optString("pubkey") }) return false
+        val tags = ev.optJSONArray("tags") ?: JSONArray()
+        val ps = (0 until tags.length()).mapNotNull { tags.optJSONArray(it)?.takeIf { t -> t.optString(0) == "p" }?.optString(1) }
+        return any(f.optJSONArray("#p")) { it in ps }
     }
 
     private fun readLine(inp: DataInputStream): String {
