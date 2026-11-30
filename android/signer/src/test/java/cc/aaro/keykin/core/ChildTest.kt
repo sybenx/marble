@@ -174,7 +174,9 @@ class ChildTest {
     // --- Signing as a child, with FROST (needs the desktop FROST library: KEYKIN_FROSTLIB) ---------
 
     @Test fun signsAsTheChildInBothTiers() {
-        assumeTrue("set KEYKIN_FROSTLIB to the Keykin repo's desktop FROST library", System.getProperty("keykin.frostlib") != null)
+        // In the release gate (tools/trunk-smoke.sh sets TRUNK_SMOKE_BOX) a missing library fails; elsewhere it skips.
+        if (System.getenv("TRUNK_SMOKE_BOX").isNullOrEmpty()) assumeTrue("set KEYKIN_FROSTLIB to the Keykin repo's desktop FROST library", System.getProperty("keykin.frostlib") != null)
+        else org.junit.Assert.assertNotNull("KEYKIN_FROSTLIB must name the desktop FROST library in the gate", System.getProperty("keykin.frostlib"))
         for (nsec in List(4) { random(32) }) {
             val (h, box) = split(nsec)
             val child = Device.makeChild(me, h, "home", box.send)

@@ -19,6 +19,9 @@ VERSION=$(sed -n 's/.*versionName = "\(.*\)"/\1/p' android/app/build.gradle.kts)
 # Release only what's committed: unfinished edits someone is still working on must not ship.
 [ -z "$(git status --porcelain --ignore-submodules=dirty)" ] || { git status --short; echo "uncommitted changes: commit or stash them first"; exit 1; }
 
+# The trunk first: signing (every signer test, a real box signing with FROST, a child, a follow-list wipe held) and
+# the in-app browser's JVM tests. Then the side features: notes, then search.
+tools/trunk-smoke.sh || { echo "trunk smoke test failed: not releasing"; exit 1; }
 # Notes must sync between clients before anything ships (Android ↔ Web, a fresh install, a signer that refuses once).
 tools/notes-sync-smoke.sh || { echo "notes sync smoke test failed: not releasing"; exit 1; }
 # Search must find what you typed, on web and Android (fake relays at their worst, then the public ones, read only).
