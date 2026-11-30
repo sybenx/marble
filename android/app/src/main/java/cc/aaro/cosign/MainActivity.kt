@@ -25,7 +25,7 @@ import cc.aaro.cosign.ui.App
 import cc.aaro.cosign.ui.CosignTheme
 
 class MainActivity : ComponentActivity() {
-    /** A sign-in that came by a link from another app (a browser, the extension): when it's over, go back there. */
+    /** A sign-in that came by a link from another app (a browser, say): when it's over, go back there. */
     private var backToCaller = false
     /** When a link last brought a code: the sign-in it starts shows up a moment later, from the signer. */
     private var linkAt = 0L

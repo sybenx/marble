@@ -14,8 +14,6 @@ Beta, 0.16.x. Not audited.
   [Keykin](https://github.com/sybenx/keykin) spec around it is a draft.
 - [QRST](https://github.com/sybenx/qr-secret-transfer), used to move a key or a sign-in
   by a scanned code, is a draft protocol.
-- `extension/` was written for Cosign, the signer Marble used before 0.13. It has not
-  been ported to Keykin.
 
 ## Install
 
@@ -64,7 +62,6 @@ an nsec from Advanced.
 | `qr-secret-transfer/` | Submodule: QRST. Its Kotlin build is included by `android/settings.gradle.kts`. |
 | `site/`, `worker/` | Marble Web, on Cloudflare Workers (`wrangler.jsonc`). |
 | `apps-index/` | The app list that search uses. |
-| `extension/` | Browser extension (Cosign era, see Status). |
 | `tools/` | Tests and scripts for the site and vaults. |
 | `release-notes/` | One file per version. |
 
@@ -93,7 +90,6 @@ cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
 - Marble Web: `npx wrangler dev`, `npx wrangler deploy`. Before a deploy, run `tools/search-smoke.sh` (search on web
   and Android, against fake relays and then the public ones; `SEARCH_OFFLINE=1` for the offline part only), as
   `release.sh` does before a release.
-- Extension: `cd extension && npm install && node build.mjs`
 
 ## Releasing
 
