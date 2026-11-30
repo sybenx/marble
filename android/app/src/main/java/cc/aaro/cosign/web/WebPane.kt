@@ -72,6 +72,7 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import cc.aaro.cosign.Phone
 import cc.aaro.cosign.ui.Vault
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -98,7 +99,7 @@ class WebPaneState(private val prefs: android.content.SharedPreferences) {
     var signIn by mutableStateOf<SignInAsk?>(null)
     var camera by mutableStateOf<CameraAsk?>(null)
     var save by mutableStateOf<SaveAsk?>(null)
-    /** Saves outlive the prompt that started them. */
+    /** Saves outlive the prompt that started them (not the pane: destroyAll ends them). */
     private val scope = kotlinx.coroutines.MainScope()
     fun saveNow(context: Context, ask: SaveAsk) { save = null; scope.launch { cc.aaro.cosign.ui.Saving.save(context.applicationContext, ask.url, ask.kind) } }
     var loading by mutableStateOf(false)
@@ -122,6 +123,7 @@ class WebPaneState(private val prefs: android.content.SharedPreferences) {
         val now = WebSites.byOrigin(s.origin) ?: s
         if (now.origin != site.origin) { if (now.kind != WebSite.Kind.VISITING) prefs.edit().putString("webSite", now.id).apply(); blocked = null; signInOff = null }
         site = now
+        settle()
         url?.let { u -> views[now.id]?.loadUrl(u) ?: run { pendingUrl[now.id] = u } }
     }
 
@@ -131,7 +133,6 @@ class WebPaneState(private val prefs: android.content.SharedPreferences) {
         show(s, s.start)
     }
 
-    /** Keep: the visit stays, as a chip of its own on this phone. */
     /** Keep a visit as a chip. Keeping it is your choice of it, so it can ask to sign in too (each sign-in still asks). */
     fun keep(s: WebSite) {
         val k = (WebSites.byOrigin(s.origin) ?: s).copy(kind = WebSite.Kind.KEPT, asks = true)
@@ -182,11 +183,15 @@ class WebPaneState(private val prefs: android.content.SharedPreferences) {
         val v = views[s.id]?.takeIf { WebRules.originOf(it.url ?: "") == s.origin }
         val done = {
             android.webkit.WebStorage.getInstance().deleteOrigin(s.origin)
+            // CookieManager can't list cookies, only say which a page would be sent: so every page the site was on is
+            // asked, and each cookie is expired under every path that could have set it.
+            val pages = buildList {
+                add(s.origin + "/")
+                pageUrls[s.id]?.let(::add)
+                views[s.id]?.copyBackForwardList()?.let { h -> for (i in 0 until h.size) h.getItemAtIndex(i)?.url?.let(::add) }
+            }.filter { WebRules.originOf(it) == s.origin }
             CookieManager.getInstance().let { cm ->
-                cm.getCookie(s.origin)?.split(';')?.map { it.substringBefore('=').trim() }?.filter { it.isNotEmpty() }?.forEach { n ->
-                    cm.setCookie(s.origin, "$n=; Max-Age=0; Path=/")
-                    cm.setCookie(s.origin, "$n=; Max-Age=0; Path=/; Domain=${s.label.substringBefore(':')}")
-                }
+                expireCookies(s.origin, pages, cm::getCookie).forEach { cm.setCookie(s.origin, it) }
                 cm.flush()
             }
             close(s)
@@ -221,8 +226,35 @@ class WebPaneState(private val prefs: android.content.SharedPreferences) {
         // Three alive at most: the one used longest ago goes (never the one showing).
         while (views.size > MAX_ALIVE) views.keys.firstOrNull { it != site.id }?.let { drop(it) } ?: break
         v.loadUrl(pendingUrl.remove(s.id) ?: s.start)
+        settle()
         generation++
         return v
+    }
+
+    /** The pane is on screen (settled, nothing over it). */
+    private var paneOn = false
+    /** Marble is in front (started, not stopped). */
+    private var appOn = true
+    /** pauseTimers is for the whole process: set while Marble is away, so they're resumed on its return. */
+    private var timersPaused = false
+
+    internal fun paneShowing(on: Boolean) { paneOn = on; settle() }
+
+    /** Marble went away or came back: every page's timers stop or start again (process-wide), as well as each page. */
+    internal fun appShowing(on: Boolean) {
+        if (appOn == on) return
+        appOn = on
+        val any = views.values.firstOrNull()
+        if (!on && any != null && !timersPaused) { any.pauseTimers(); timersPaused = true }
+        // With no page to resume them on, the next one made does (make).
+        if (on && timersPaused && any != null) { any.resumeTimers(); timersPaused = false }
+        settle()
+    }
+
+    /** Only the site showing runs, and only while the pane and Marble are on screen; the others keep their place but stop. */
+    private fun settle() {
+        val live = if (paneOn && appOn) views[site.id] else null
+        for (v in views.values) if (v === live) v.onResume() else v.onPause()
     }
 
     private fun drop(id: String) {
@@ -232,13 +264,26 @@ class WebPaneState(private val prefs: android.content.SharedPreferences) {
         generation++
     }
 
-    fun destroyAll() { views.keys.toList().forEach(::drop) }
+    /** The pane is gone for good: every WebView (throwaway catchers too), and any save still running. */
+    fun destroyAll() {
+        // Timers paused for the whole process: resumed before going, so no other WebView in Marble is left stopped.
+        if (timersPaused) { timersPaused = false; views.values.firstOrNull()?.resumeTimers() ?: WebView(cc.aaro.cosign.CosignApp.instance).apply { resumeTimers(); destroy() } }
+        views.keys.toList().forEach(::drop)
+        catchers.toList().forEach(::endCatcher)
+        scope.cancel()
+    }
+
+    /** Throwaway WebViews a new window opened into (onCreateWindow), until they learn where it was going or close. */
+    private val catchers = HashSet<WebView>()
+    private fun endCatcher(c: WebView) { if (catchers.remove(c)) { c.stopLoading(); c.destroy() } }
 
     /** Back in the site's own history; false when there's none (a step a page added without a tap doesn't count: WebView skips it). */
     fun back(): Boolean = current()?.takeIf { it.canGoBack() }?.let { it.goBack(); true } ?: false
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun make(context: Context, s: WebSite): WebView = WebView(context).apply {
+        // Timers paused while Marble was away with no page left to resume them on: this one does.
+        if (timersPaused && appOn) { resumeTimers(); timersPaused = false }
         settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -335,8 +380,12 @@ class WebPaneState(private val prefs: android.content.SharedPreferences) {
                     is Nav.SignIn -> if (WebRules.originOf(view.url ?: "") == s.origin) askSignIn(s, n.uri)
                     else -> {} // another scheme by window.open: nothing
                 }
-                catcher.post { catcher.destroy() }
+                catcher.post { endCatcher(catcher) }
             }
+            catchers += catcher
+            // A window that never goes anywhere (or closes itself) is let go too.
+            catcher.postDelayed({ endCatcher(catcher) }, CATCHER_MS)
+            catcher.webChromeClient = object : WebChromeClient() { override fun onCloseWindow(window: WebView) { endCatcher(catcher) } }
             catcher.settings.javaScriptEnabled = false
             catcher.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean { went(r.url.toString()); return true }
@@ -369,6 +418,7 @@ class WebPaneState(private val prefs: android.content.SharedPreferences) {
             fullscreen = view to callback
         }
         override fun onHideCustomView() { fullscreen = null }
+        override fun onCloseWindow(window: WebView) { endCatcher(window) }
         override fun onProgressChanged(view: WebView, newProgress: Int) { if (s.origin == site.origin) loading = newProgress < 100 }
     }
 
@@ -392,7 +442,7 @@ class WebPaneState(private val prefs: android.content.SharedPreferences) {
 
     private val debug by lazy { cc.aaro.cosign.CosignApp.instance.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 }
 
-    companion object { const val MAX_ALIVE = 3 }
+    companion object { const val MAX_ALIVE = 3; private const val CATCHER_MS = 10_000L }
 }
 
 @Composable
@@ -408,6 +458,9 @@ fun rememberWebPaneState(): WebPaneState {
         WebView.setWebContentsDebuggingEnabled(context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
         onDispose { state.destroyAll() }
     }
+    // Marble away: no page runs, the one showing included. Back: the one showing runs again.
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { state.appShowing(false) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_START) { state.appShowing(true) }
     return state
 }
 
@@ -529,8 +582,8 @@ fun WebPane(state: WebPaneState, phone: Phone, current: Boolean, onReview: () ->
         if (!current) return@LaunchedEffect
         while (true) { state.health = WebHealth.check(context, phone); delay(60_000) }
     }
-    // A hidden pane's pages keep their place but stop playing.
-    LaunchedEffect(current, state.generation) { state.current()?.let { if (current) it.onResume() else it.onPause() } }
+    // A hidden pane's pages, and every chip but the one showing, keep their place but stop playing.
+    LaunchedEffect(current, state.generation) { state.paneShowing(current) }
 
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
         WebBar(state, ui, context, onReview)
@@ -558,7 +611,7 @@ fun WebPane(state: WebPaneState, phone: Phone, current: Boolean, onReview: () ->
 }
 
 /**
- * The web pane's prompts. Drawn outside the pager, over the panes (as Cosign's own connect sheet is): drawn inside the
+ * The web pane's prompts. Drawn outside the pager, over the panes (as Marble's own connect sheet is): drawn inside the
  * pane's page, beside the WebView, they never showed over it.
  */
 @Composable
@@ -616,10 +669,10 @@ private fun WebBar(state: WebPaneState, ui: cc.aaro.cosign.Ui, context: Context,
     val heldHere = held.firstOrNull { WebSites.all.any { s -> it.app == s.label } } ?: held.firstOrNull()
     val (text, action, onAction) = when {
         heldHere != null -> Triple("Held at ${heldHere.app}: " + heldHere.hold.ifBlank { "waiting for you" }, "Review", onReview)
-        state.health == WebHealth.State.SIGNER_STUCK -> Triple("Cosign isn't answering", "Restart signer", { WebHealth.restartSigner(context); state.health = WebHealth.State.OK })
+        state.health == WebHealth.State.SIGNER_STUCK -> Triple("Marble's signer isn't answering", "Restart signer", { WebHealth.restartSigner(context); state.health = WebHealth.State.OK })
         state.signInOff != null -> state.signInOff!!.let { s -> Triple("Signing in is off for ${s.label}", "Settings", { state.signInOff = null; state.sheetFor = s }) }
         state.blocked != null -> state.blocked!!.let { u -> Triple("Wants to open ${Uri.parse(u).host ?: u}", "Open", { state.openOutside(context, u) }) }
-        state.health == WebHealth.State.SERVERS_DOWN -> Triple("Your servers aren't answering. Sign-ins and posts wait for them.", "", {})
+        state.health == WebHealth.State.SERVERS_DOWN -> Triple("Marble can't connect right now. Sign-ins and posts wait until it can.", "", {})
         else -> return
     }
     Row(Modifier.fillMaxWidth().background(Vault.AccentGround).clickable(enabled = action.isNotEmpty(), onClick = onAction).padding(horizontal = 16.dp, vertical = 10.dp),
@@ -629,6 +682,25 @@ private fun WebBar(state: WebPaneState, ui: cc.aaro.cosign.Ui, context: Context,
         if ((state.blocked != null || state.signInOff != null) && heldHere == null && state.health != WebHealth.State.SIGNER_STUCK)
             Text("✕", color = Vault.Muted, modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Dismiss") { if (state.signInOff != null) state.signInOff = null else state.blocked = null }.padding(start = 12.dp, end = 4.dp))
     }
+}
+
+/**
+ * The Set-Cookie lines that expire every cookie [origin]'s [pages] are sent ([cookiesFor]: CookieManager.getCookie),
+ * under each path those pages sit in, both host-only and for its host's domain. Secure on https, so __Secure- and
+ * __Host- cookies go too.
+ */
+internal fun expireCookies(origin: String, pages: List<String>, cookiesFor: (String) -> String?): List<String> {
+    val host = runCatching { java.net.URI(origin).host }.getOrNull() ?: return emptyList()
+    val secure = if (origin.startsWith("https:")) "; Secure" else ""
+    val names = LinkedHashSet<String>()
+    val paths = LinkedHashSet<String>().apply { add("/") }
+    for (page in pages) {
+        cookiesFor(page)?.split(';')?.map { it.substringBefore('=').trim() }?.filter { it.isNotEmpty() }?.let(names::addAll)
+        // "/a/b/c" → "/a", "/a/b", "/a/b/c" (and "/a/b/", as a cookie's path may end in one).
+        val segs = (runCatching { java.net.URI(page).path }.getOrNull() ?: "").split('/').filter { it.isNotEmpty() }
+        for (i in 1..segs.size) segs.take(i).joinToString("/", prefix = "/").let { paths += it; paths += "$it/" }
+    }
+    return names.flatMap { n -> paths.flatMap { p -> listOf("$n=; Max-Age=0; Path=$p$secure", "$n=; Max-Age=0; Path=$p; Domain=$host$secure") } }
 }
 
 /** What a sign-in prompt adds for a site that isn't built in. */
