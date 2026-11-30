@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import cc.aaro.cosign.core.Asking
 import cc.aaro.cosign.core.BoxAsk
+import cc.aaro.cosign.core.BoxDown
 import cc.aaro.cosign.core.Clock
 import cc.aaro.cosign.core.HomeLetIn
 import okhttp3.MediaType.Companion.toMediaType
@@ -1144,9 +1145,12 @@ class Signer(private val context: Context, val slot: String = "0") {
         }
     }
 
-    /** Form the whole key on this phone and show it (the old "take my account out"). The only place an nsec exists. */
+    /**
+     * Show the whole key (nsec), after a fingerprint. When this phone keeps it (tier 1, or brought in and not forgotten),
+     * it is shown from here and the box isn't asked; otherwise it is formed with the box's piece, the only time it exists.
+     */
     fun showWholeKey() {
-        if (held == null) {
+        if (held == null || secrets.load("nsec") != null) {
             val k0 = localKey() ?: return
             k0.fill(0)
             ui.update { it.copy(takeOut = TakeOut(TakeOut.Stage.WAITING, "Waiting for your fingerprint…"), error = null) }
@@ -1497,35 +1501,64 @@ class Signer(private val context: Context, val slot: String = "0") {
         return Policy.privateQuestion(ev.kind, before, after)
     }
 
-    private fun signNow(ev: Event, grant: String? = null, tapped: Boolean = false, asChild: Child? = null, fingerprint: String? = null, prev: Event? = null): Event {
-        if (held == null) {
-            if (fingerprint != null && me().chip != null) try { Chip.sign(context, slot, Asking.question(fingerprint), env.random(32), Asking.SIGNATURE) } catch (e: KeykinException) { throw IllegalStateException(why(e)) }
-            val k = localKey() ?: error("$appName isn't set up yet")
-            if (asChild != null) {
-                // Tier 1 as a child: the key moved by the tweak, for this one signature, then wiped. Never kept or shown.
-                val s = try { Children.localSecret(k, Children.tweakOf(asChild.t)) } finally { k.fill(0) }
-                try {
-                    if (cc.aaro.qrst.core.publicKeyHex(s) != asChild.npub) throw KeykinException("wrong_account")
-                    return Event.sign(asChild.npub, ev.createdAt, ev.kind, ev.tags, ev.content, s, env)
-                } finally { s.fill(0) }
-            }
-            try { return Event.sign(cc.aaro.qrst.core.publicKeyHex(k), ev.createdAt, ev.kind, ev.tags, ev.content, k, env) } finally { k.fill(0) }
+    /**
+     * Signed with the whole key on this phone: tier 1, or a box account whose box is away while the whole key is still
+     * kept here ([BoxDown]). [fingerprint]: the words of the plain fingerprint prompt (level 2), when one is still to come.
+     */
+    private fun signWhole(ev: Event, asChild: Child?, fingerprint: String?): Event {
+        if (fingerprint != null && me().chip != null) try { Chip.sign(context, slot, Asking.question(fingerprint), env.random(32), Asking.SIGNATURE) } catch (e: KeykinException) { throw IllegalStateException(why(e)) }
+        val k = localKey() ?: error("$appName isn't set up yet")
+        if (asChild != null) {
+            // As a child: the key moved by the tweak, for this one signature, then wiped. Never kept or shown.
+            val s = try { Children.localSecret(k, Children.tweakOf(asChild.t)) } finally { k.fill(0) }
+            try {
+                if (cc.aaro.qrst.core.publicKeyHex(s) != asChild.npub) throw KeykinException("wrong_account")
+                return Event.sign(asChild.npub, ev.createdAt, ev.kind, ev.tags, ev.content, s, env)
+            } finally { s.fill(0) }
         }
-        val h = held ?: error("$appName isn't set up yet")
+        try { return Event.sign(cc.aaro.qrst.core.publicKeyHex(k), ev.createdAt, ev.kind, ev.tags, ev.content, k, env) } finally { k.fill(0) }
+    }
+
+    /**
+     * [f], to stand in for the box when it can't be reached ([BoxDown]): only while this phone still keeps the whole key
+     * of this very account. A site or app the box revoked stays refused. Null when there is no whole key here.
+     */
+    private fun <T> wholeKeyOr(grant: String?, f: () -> T): (() -> T)? {
+        val h = held ?: return null
+        val k = localKey() ?: return null
+        val pub = try { cc.aaro.qrst.core.publicKeyHex(k) } finally { k.fill(0) }
+        if (pub != h.npub) return null
+        return { if (grant != null && grant in revokedGrants()) throw Revoked(); f() }
+    }
+    @Volatile private var awaySaid = 0L
+    /** The whole key stood in for the box: the box shows as away, and the log says so (once a minute at most). */
+    private fun boxAway(e: Throwable) {
+        ui.update { it.copy(relaysUp = 0) }
+        val now = System.currentTimeMillis()
+        if (now - awaySaid > 60_000) { awaySaid = now; ErrorLog.record("signer", e, "slot" to slot, "done" to "with the whole key on this phone, the box away") }
+    }
+
+    private fun signNow(ev: Event, grant: String? = null, tapped: Boolean = false, asChild: Child? = null, fingerprint: String? = null, prev: Event? = null): Event {
+        val h = held ?: return signWhole(ev, asChild, fingerprint)
         // The box decides what is hard to undo and wants to hear that you said Yes (`tapped`). What this phone itself
         // signs to put something back (an undo, a repost) or at your own word is always that. Its `needs_tap`, with the
         // question in its own words, goes up to [BoxAsk], which asks you and sends this again; so does its
         // `needs_fingerprint` with words (level 2), sent again with the fingerprint. A phone with no chip key sends
         // none; the box then says `no_chip_key`, said below in plain words.
         // The prompt asks the same question as the card before it, with a line of its own for a signature.
-        val finger = fingerprint?.takeIf { me().chip != null }?.let { fp(Asking.question(it), Asking.SIGNATURE) }
-        val j = try { synchronized(boxLock) { Device.sign(me(), h, ev.kind, ev.content, ev.tags, ev.createdAt, send(h), grant, tapped, asChild, finger, prev?.takeIf { asChild == null && it.sig.isNotEmpty() }?.let { JSONObject(it.toJson()) }) } }
-            catch (e: KeykinException) {
-                if (e.code == "needs_tap" || (e.code == "needs_fingerprint" && e.why != null)) throw e
-                if (e.code == "revoked" && grant != null) { dropRevoked(setOf(grant)); throw Revoked() }
-                blockedHere(e); if (e.code == "no_box") ui.update { it.copy(relaysUp = 0) }; throw IllegalStateException(why(e))
-            }
-        return Event.fromMap(Json.parse(j.toString())) ?: error("bad event from the box")
+        // With the box away and the whole key kept here, this phone signs alone; a fingerprint already given isn't asked again.
+        var fingered = false
+        val finger: cc.aaro.keykin.core.Fingerprint? = fingerprint?.takeIf { me().chip != null }?.let { fp(Asking.question(it), Asking.SIGNATURE) }?.let { f -> { b -> f(b).also { fingered = true } } }
+        return try {
+            BoxDown.orWhole({
+                val j = synchronized(boxLock) { Device.sign(me(), h, ev.kind, ev.content, ev.tags, ev.createdAt, send(h), grant, tapped, asChild, finger, prev?.takeIf { asChild == null && it.sig.isNotEmpty() }?.let { JSONObject(it.toJson()) }) }
+                Event.fromMap(Json.parse(j.toString())) ?: error("bad event from the box")
+            }, { wholeKeyOr(grant) { signWhole(ev, asChild, fingerprint?.takeIf { !fingered }) } }, ::boxAway)
+        } catch (e: KeykinException) {
+            if (e.code == "needs_tap" || (e.code == "needs_fingerprint" && e.why != null)) throw e
+            if (e.code == "revoked" && grant != null) { dropRevoked(setOf(grant)); throw Revoked() }
+            blockedHere(e); if (e.code == "no_box") ui.update { it.copy(relaysUp = 0) }; throw IllegalStateException(why(e))
+        }
     }
 
     /**
@@ -1627,22 +1660,22 @@ class Signer(private val context: Context, val slot: String = "0") {
         // Kept per grant: a revoked site or app must not ride on a secret made for another. And per child.
         val slot = (grant ?: "") + ":" + (asChild?.npub?.let { "$it:" } ?: "") + peer
         if (keep) sharedXs[slot]?.let { return it.copyOf() }
-        val sharedXs = if (keep) sharedXs else Kept()
-        if (held == null) {
-            val k = localKey() ?: error("$appName isn't set up yet")
-            if (asChild == null) try { return cc.aaro.keykin.core.Secp.ecdhX(k, peer).also { sharedXs[slot] = it.copyOf() } } finally { k.fill(0) }
-            // Tier 1 as a child: the key moved by the tweak for this one moment, then wiped.
-            val s = try { Children.localSecret(k, Children.tweakOf(asChild.t)) } finally { k.fill(0) }
-            try { return cc.aaro.keykin.core.Secp.ecdhX(s, peer).also { sharedXs[slot] = it.copyOf() } } finally { s.fill(0) }
+        val h = held
+        val x = if (h == null) wholeX(peer, asChild) else try {
+            BoxDown.orWhole({ synchronized(boxLock) { Device.sharedX(me(), h, peer, send(h), grant, asChild) } }, { wholeKeyOr(grant) { wholeX(peer, asChild) } }, ::boxAway)
+        } catch (e: KeykinException) {
+            if (e.code == "revoked" && grant != null) { dropRevoked(setOf(grant)); throw Revoked() }
+            blockedHere(e); if (e.code == "no_box") ui.update { it.copy(relaysUp = 0) }; throw IllegalStateException(why(e))
         }
-        val h = held ?: error("$appName isn't set up yet")
-        val x = try { synchronized(boxLock) { Device.sharedX(me(), h, peer, send(h), grant, asChild) } }
-            catch (e: KeykinException) {
-                if (e.code == "revoked" && grant != null) { dropRevoked(setOf(grant)); throw Revoked() }
-                blockedHere(e); throw IllegalStateException(why(e))
-            }
-        sharedXs[slot] = x.copyOf()
+        if (keep) sharedXs[slot] = x.copyOf()
         return x
+    }
+    /** The same x from the whole key on this phone (as a child: the key moved by the tweak for this one moment, then wiped). */
+    private fun wholeX(peer: String, asChild: Child?): ByteArray {
+        val k = localKey() ?: error("$appName isn't set up yet")
+        if (asChild == null) try { return cc.aaro.keykin.core.Secp.ecdhX(k, peer) } finally { k.fill(0) }
+        val s = try { Children.localSecret(k, Children.tweakOf(asChild.t)) } finally { k.fill(0) }
+        try { return cc.aaro.keykin.core.Secp.ecdhX(s, peer) } finally { s.fill(0) }
     }
     private fun nip44With(peer: String, text: String, encrypt: Boolean, grant: String? = null, asChild: Child? = null): String {
         val key = cc.aaro.keykin.core.Nip44.conversationKey(sharedX(peer, grant, asChild))
@@ -1737,7 +1770,8 @@ class Signer(private val context: Context, val slot: String = "0") {
             val k = localKey() ?: error("$appName isn't set up yet")
             try { return Children.local(k, place) } finally { k.fill(0) }
         }
-        return try { synchronized(boxLock) { Device.makeChild(me(), h, place, send(h)) } }
+        // The whole key kept here makes the same child, so a box that is away doesn't stop it.
+        return try { BoxDown.orWhole({ synchronized(boxLock) { Device.makeChild(me(), h, place, send(h)) } }, { wholeKeyOr(null) { localKey()!!.let { k -> try { Children.local(k, place) } finally { k.fill(0) } } } }, ::boxAway) }
             catch (e: KeykinException) { blockedHere(e); throw IllegalStateException(why(e)) }
     }
 

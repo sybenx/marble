@@ -136,7 +136,8 @@ private fun TakeOutEntry(phone: Phone, onScan: () -> Unit) {
     Column(Modifier.padding(top = 10.dp)) {
         TextButton({ open = !open }, contentPadding = PaddingValues(0.dp)) { Text("Take my account out of $appName", color = Vault.Accent) }
         if (open) {
-            Muted("This forms your whole secret key (nsec) on this phone and shows it, so you can use it elsewhere or keep it as a backup. It needs your fingerprint, and your box hands over its piece for it. This is the only time a whole key exists.")
+            Muted(if (phone.ui.value.keptKey) "This shows your whole secret key (nsec), which this phone keeps, so you can use it elsewhere or keep a copy. It needs your fingerprint."
+                else "This forms your whole secret key (nsec) on this phone and shows it, so you can use it elsewhere or keep it as a backup. It needs your fingerprint, and your box hands over its piece for it.")
             Spacer(Modifier.height(8.dp))
             TextButton({ phone.showWholeKey() }, contentPadding = PaddingValues(0.dp)) { Text("Show my secret key, with my fingerprint", color = Vault.Danger) }
         }
