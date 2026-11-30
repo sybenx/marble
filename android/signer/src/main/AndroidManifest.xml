@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To try sites' relays again as soon as the phone is back online (Signer.watchNetwork). No prompt. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- A short hold on the CPU while answering a note from the account page (Signer.awake). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
