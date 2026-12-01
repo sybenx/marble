@@ -29,18 +29,17 @@ class PrivateRelays(private val prefs: android.content.SharedPreferences?) {
             if (tag != null) mapOf("kinds" to listOf(1, 30023), "#t" to listOf(tag), "limit" to 40)
             else mapOf("kinds" to listOf(1, 30023, 0), "search" to text, "limit" to 100)
         /**
-         * Which of what your archive sent back for [text] to show: the posts with every word of it (in the text or the
-         * title), the whole phrase first, then newest. Chronicle's search takes a post with any one of the words, so a
+         * Which of what your archive sent back for [text] to show: the posts with every word of it ([Words]), the whole
+         * phrase first, then newest. Chronicle's search takes a post with any one of the words, so a
          * big archive sends back 40 posts for nearly anything (one has "app", another "new"), and they'd sit above
          * everything else. A #tag search ([tag]) is already exact.
          */
         fun relevant(posts: List<cc.aaro.qrst.core.Event>, text: String, tag: String?): List<cc.aaro.qrst.core.Event> {
             if (tag != null) return posts.sortedByDescending { it.createdAt }
+            if (Words.terms(text).isEmpty()) return emptyList()
             val phrase = SearchRank.norm(text)
-            val words = phrase.split(' ').filter { it.isNotEmpty() }
-            if (words.isEmpty()) return emptyList()
-            fun body(e: cc.aaro.qrst.core.Event) = SearchRank.norm(e.content + " " + (e.firstTag("title") ?: ""))
-            return posts.map { it to body(it) }.filter { (_, b) -> words.all { it in b } }
+            fun body(e: cc.aaro.qrst.core.Event) = Words.of(e)
+            return posts.map { it to body(it) }.filter { (_, b) -> Words.has(b, text) }.map { (e, b) -> e to SearchRank.norm(b) }
                 .sortedWith(compareByDescending<Pair<cc.aaro.qrst.core.Event, String>> { (_, b) -> phrase in b }.thenByDescending { it.first.createdAt })
                 .map { it.first }
         }

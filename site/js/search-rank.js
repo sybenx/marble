@@ -1,5 +1,7 @@
-// Copied unchanged from astral-nostr src/nostr/searchRank.js (b8eac24), the ranking Astral, Wisp and discover.syb.lol share.
-// Keep them in step: edit there, run `npm run search-check`, copy here.
+// From astral-nostr src/nostr/searchRank.js (b8eac24), the ranking Astral, Wisp and discover.syb.lol share, with
+// Marble's own changes since: parseProfile keeps text only, isBridged takes any value, and a bare profile starts a
+// step down. What Marble Web and Android must agree on is android/app/src/test/resources/search/vectors.json
+// (tools/search-vectors.test.mjs); change it there first.
 
 // Ranking for profile search. Kept free of NDK and Vue so scripts/search-check.mjs
 // can run the same code against live relays.
@@ -9,7 +11,9 @@
 //   - people you follow first;
 //   - then a weighted score: exact name +100 (prefix +60, contains +30),
 //     NIP-05 checked against its .well-known +30, 15 × log10(1 + followers),
-//     and a small hint from Primal's own ranking.
+//     and a small hint from Primal's own ranking;
+//   - a bare profile (no NIP-05, no about) -15, a step down, as the phone does: a
+//     name brings back dozens of bare copies before the real one's count arrives.
 // Weighted rather than strict tiers on purpose: anyone can verify a NIP-05 on a
 // domain they own, and a real person's domain can be down (gleasonator.com was
 // on 2026-10-24), so a verified copy with no followers mustn't outrank them.
@@ -59,6 +63,7 @@ export function scoreProfile(p, query, { follows, verified, followers, primalRan
   score += 15 * Math.log10(1 + (followers?.get(p.pubkey) || 0))
   const rank = primalRank?.get(p.pubkey)
   if (rank !== undefined) score += Math.max(0, 10 - rank)
+  if (!p.nip05 && !p.about) score -= 15
   return score
 }
 

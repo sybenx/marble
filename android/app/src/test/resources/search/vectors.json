@@ -1,0 +1,108 @@
+{
+  "about": "Search's shared rules, Marble Android and Marble Web alike. Both test suites read this file and must give these answers: android SearchVectorsTest.kt, web tools/search-vectors.test.mjs. Change a rule here first, then make both pass.",
+  "words": {
+    "rule": "A post has a query's words when every word (any, for the softer kinds) is in its text, title, summary or #tags as a whole word, give or take an ending: a word longer than 4 letters loses -ing, -ed or -s, then may take -e, -es, -s, -ed, -ing, -er or -ers. Words joined by a hyphen are one phrase (with a space, a hyphen or nothing between). Links, nostr: references and search operators (sort:top, language:en…) are ignored; case, accents in compatibility form and punctuation don't matter. Han, kana and Thai, written without spaces, match anywhere.",
+    "cases": [
+      { "q": "failed", "text": "the bunker had failed", "all": true },
+      { "q": "failed", "text": "the push is failing again", "all": true },
+      { "q": "failing", "text": "The push FAILED: relay said no", "all": true },
+      { "q": "fail", "text": "it fails every time", "all": true },
+      { "q": "art", "text": "start the party", "all": false, "note": "a word inside another isn't that word" },
+      { "q": "art", "text": "pixel art, and more arts", "all": true },
+      { "q": "notes", "text": "I noted it", "all": true },
+      { "q": "notes", "text": "this is not it", "all": false, "note": "-es isn't taken off, or notes would find not" },
+      { "q": "sharing", "text": "share it", "all": true },
+      { "q": "self-hosting", "text": "my selfhosted box", "all": true },
+      { "q": "self-hosting", "text": "self hosted relays", "all": true },
+      { "q": "self-hosting", "text": "self-hosting is fun", "all": true },
+      { "q": "self-hosting", "text": "hosting for myself", "all": false },
+      { "q": "relay failed", "text": "the relay failed again", "all": true, "any": true },
+      { "q": "relay failed", "text": "the relay is fine", "all": false, "any": true },
+      { "q": "relay failed", "text": "nothing here", "all": false, "any": false },
+      { "q": "github", "text": "see https://github.com/x/y", "all": false, "note": "a link isn't words" },
+      { "q": "nostr", "text": "nostr:npub1abc said hi", "all": false },
+      { "q": "nostr sort:top", "text": "nostr is fun", "all": true, "note": "operators go to the relays, not into the match" },
+      { "q": "#bitcoin", "text": "nothing", "tags": [["t", "bitcoin"]], "all": true },
+      { "q": "why", "text": "", "title": "Why it failed", "all": true },
+      { "q": "khatru", "text": "", "summary": "a relay framework: khatru", "all": true },
+      { "q": "café", "text": "the CAFÉ opened", "all": true },
+      { "q": "東京", "text": "今日は東京に行きました", "all": true },
+      { "q": "", "text": "anything", "all": true, "any": true, "note": "no words: any post" },
+      { "q": "sort:new", "text": "anything", "all": true, "note": "only operators: any post" }
+    ]
+  },
+  "people": {
+    "rule": "People you follow first; then among the rest, an exact name before a part of one when they're otherwise alike; a checked NIP-05 counts, but never as much as a real following (anyone can check one on a domain they own); a bare profile (no NIP-05, no about) starts a step down, so dozens of bare copies don't pass the real one while counts come in; bridged copies (mostr, momostr, Bridgy Fed) aren't shown, unless you follow them.",
+    "cases": [
+      {
+        "q": "jack",
+        "people": [
+          { "pk": "a1", "name": "Jack", "about": "x" },
+          { "pk": "a2", "name": "jackson", "follow": true }
+        ],
+        "before": [["a2", "a1"]],
+        "note": "someone you follow before an exact stranger"
+      },
+      {
+        "q": "jack",
+        "people": [
+          { "pk": "b1", "name": "jackie", "about": "x", "followers": 20 },
+          { "pk": "b2", "name": "Jack", "about": "x", "followers": 20 }
+        ],
+        "before": [["b2", "b1"]]
+      },
+      {
+        "q": "fiatjaf",
+        "people": [
+          { "pk": "c1", "name": "fiatjaf", "nip05": "fiatjaf@copy.example", "verified": true, "followers": 0 },
+          { "pk": "c2", "name": "fiatjaf", "about": "x", "followers": 50000 }
+        ],
+        "before": [["c2", "c1"]],
+        "note": "a checked address on a copy's own domain doesn't beat the real one's followers"
+      },
+      {
+        "q": "florian",
+        "people": [
+          { "pk": "d1", "name": "Florian" },
+          { "pk": "d2", "name": "Florian" },
+          { "pk": "d3", "name": "Florian", "about": "real one" }
+        ],
+        "before": [["d3", "d1"], ["d3", "d2"]],
+        "note": "bare copies first from the relays, counts not in yet"
+      },
+      {
+        "q": "jack",
+        "people": [
+          { "pk": "e1", "name": "jack", "nip05": "jack_at_bsky.social@momostr.pink", "about": "x", "followers": 9000 },
+          { "pk": "e2", "name": "jack", "nip05": "jack@mostr.pub", "about": "x" },
+          { "pk": "e3", "name": "jack", "about": "x" },
+          { "pk": "e4", "name": "jack", "nip05": "jack@mostr.pub", "follow": true }
+        ],
+        "dropped": ["e1", "e2"],
+        "before": [["e4", "e3"]],
+        "note": "a bridged account you follow is still yours"
+      }
+    ]
+  },
+  "from": {
+    "rule": "from:name when you don't follow them: of the people found whose name (or address's name) is that name, not a part of it, the most trusted; a part of a name names nobody.",
+    "cases": [
+      {
+        "name": "fiatjaf",
+        "people": [
+          { "pk": "f1", "name": "fiatjaf" },
+          { "pk": "f2", "name": "fiatjaf" },
+          { "pk": "f3", "name": "fiatjaf", "nip05": "_@fiatjaf.com", "verified": true, "about": "x", "followers": 40000 },
+          { "pk": "f4", "name": "fiatjafsfan", "about": "x", "followers": 90000 }
+        ],
+        "author": "f3",
+        "note": "dozens of bare copies by the same name, and a bigger account whose name only starts with it"
+      },
+      {
+        "name": "fiat",
+        "people": [{ "pk": "g1", "name": "fiatjaf", "about": "x" }],
+        "author": null
+      }
+    ]
+  }
+}

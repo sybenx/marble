@@ -1,10 +1,12 @@
 // People search, the same way Astral and discover.syb.lol do it (astral-nostr src/nostr/profileSearch.js;
 // discover-syb-lol search.js is the same port), on this page's shared sockets instead of NDK: name search
 // on relay.ditto.pub and syb.lol, Primal's order and follower counts as hints, NIP-05s checked against
-// their .well-known, people you follow first. Ranking is search-rank.js, unchanged. One difference: the
-// first people found show at once, not 150 ms later (later updates are still batched).
+// their .well-known, people you follow first. Ranking is search-rank.js. The rules it shares with Marble Android are in
+// android/app/src/test/resources/search/vectors.json (tools/search-vectors.test.mjs). The first people found show at
+// once, not 150 ms later (later updates are still batched).
 import { rankProfiles, matchesQuery, verifyNip05, parseProfile, isBridged } from "./search-rank.js";
 import { req, relays, FAST } from "./signin/pool.js";
+import { terms, mentions } from "./words.js";
 
 // Ditto's (relay.ditto.pub, syb.lol) and two more search relays, as the phone asks (results show as they arrive)
 export const SEARCH_RELAYS = ["wss://relay.ditto.pub", "wss://syb.lol", "wss://search.nos.today", "wss://search.nostrarchives.com"];
@@ -36,7 +38,7 @@ export async function searchPeople(query, { limit = 8, follows = [], cached = ne
   let ranked = false, emitTimer = null;
 
   const add = (p) => {
-    if (!p || isBridged(p) || !matchesQuery(p, q)) return false;
+    if (!p || (isBridged(p) && !followSet.has(p.pubkey)) || !matchesQuery(p, q)) return false;
     const old = profiles.get(p.pubkey);
     if (old && old.created_at >= p.created_at) return false;
     profiles.set(p.pubkey, p);
@@ -97,15 +99,6 @@ export async function followerCounts(pubkeys) {
   return counts;
 }
 
-/** Posts matching words, from both search relays, newest first. A #tag asks the fast relays for that tag instead. */
-export async function searchPosts(query, { limit = 40, authors = null, kinds = [1], signal = null } = {}) {
-  const tag = /^#([\p{L}\p{N}_-]+)$/u.exec(query.trim());
-  const filter = tag ? { kinds, "#t": [tag[1].toLowerCase()], limit } : { kinds, search: query, limit };
-  if (authors) filter.authors = authors;
-  const got = await req(tag ? FAST : SEARCH_RELAYS, filter, { timeout: 5000, settle: 800, signal });
-  return got.sort((a, b) => b.created_at - a.created_at);
-}
-
 // Ditto's servers take "sort:new" (newest first); the others don't, and get the words as they are.
 const NEWEST_FIRST = ["wss://relay.ditto.pub", "wss://syb.lol"];
 
@@ -116,11 +109,10 @@ const NEWEST_FIRST = ["wss://relay.ditto.pub", "wss://syb.lol"];
  * (from:): every word in each one, from the search servers too. No words: their latest posts.
  */
 export async function postsAbout(pk, words, { hints = [], signal = null, all = false } = {}) {
-  const ws = words.toLowerCase().split(/\s+/).filter(Boolean);
-  const text = (e) => `${e.content || ""} ${(e.tags.find((t) => t[0] === "title") || [])[1] || ""}`.toLowerCase();
+  const ws = terms(words);
   const base = { kinds: [1, 30023], authors: [pk] }, o = { timeout: 5000, settle: 800, signal };
   // (a word at least, from the search servers: one that ignores the search would send everything)
-  const some = (e) => ws.some((w) => text(e).includes(w)), every = (e) => ws.every((w) => text(e).includes(w));
+  const some = (e) => mentions(e, words, false), every = (e) => mentions(e, words);
   const searched = all ? every : some;
   const lists = await Promise.all([
     ws.length ? req(NEWEST_FIRST, { ...base, search: `${words} sort:new`, limit: 40 }, o).then((l) => l.filter(searched)) : [],

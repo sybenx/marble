@@ -43,24 +43,61 @@ data class Hit(
     }
 }
 
+/**
+ * Whether a post has the words you typed: one rule for every list search shows (public posts, someone's posts, your
+ * archive), the same as Marble Web's words.js. The rule and its cases are in test resources search/vectors.json, which
+ * both platforms' tests must pass. A search relay may take a post with any one of the words, or ignore the search and
+ * send everything: only the posts this says yes to are shown.
+ */
+object Words {
+    private val OPERATOR = Regex("^[a-zA-Z_]+:\\S+$")
+    private val LINK = Regex("(?:https?://|nostr:|blossom:)\\S+", RegexOption.IGNORE_CASE)
+    private val SPACE = Regex("\\s+")
+    private val NOT_WORD = Regex("[^\\p{L}\\p{N}]+")
+    /** Scripts written without spaces between words: matched anywhere. */
+    private val UNSPACED = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsThai}]")
+    private val ENDING = Regex("(ing|ed|s)$")
+
+    /** Lower case, compatibility form, everything but letters and digits a single space. */
+    fun norm(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC).lowercase().replace(NOT_WORD, " ").trim()
+
+    /** What of post [e] is searched: its text (links and nostr: references out), title, summary and #tags. */
+    fun of(e: Event): String = listOf(e.content.replace(LINK, " "), e.firstTag("title") ?: "", e.firstTag("summary") ?: "",
+        e.tags.filter { it.size > 1 && it[0] == "t" }.joinToString(" ") { it[1] }).joinToString(" ")
+
+    /** The words of [q] to look for, operators (sort:top, language:en…) aside; each a phrase of parts ("self-hosting"). */
+    fun terms(q: String): List<List<String>> = q.trim().split(SPACE).filter { it.isNotEmpty() && !OPERATOR.matches(it) }
+        .map { norm(it).split(' ').filter(String::isNotEmpty) }.filter { it.isNotEmpty() }
+
+    private fun pattern(parts: List<String>): Regex {
+        val w = parts.last().let { if (it.length > 4) it.replace(ENDING, "") else it }
+        val last = if (w.length > 3 && w.endsWith("e")) Regex.escape(w.dropLast(1)) + "(?:e|es|ed|er|ers|ing)"
+            else Regex.escape(w) + "(?:e|es|s|ed|ing|er|ers)?"
+        return Regex("(?:^| )" + (parts.dropLast(1).map { Regex.escape(it) } + last).joinToString(" ?") + "(?= |\$)")
+    }
+
+    /** Whether [text] has the words of [q]: [all] of them, or at least one. No words: yes. */
+    fun has(text: String, q: String, all: Boolean = true): Boolean {
+        val terms = terms(q)
+        if (terms.isEmpty()) return true
+        val t = norm(text)
+        val found = { p: List<String> -> if (p.any { UNSPACED.containsMatchIn(it) }) p.joinToString(" ") in t else pattern(p).containsMatchIn(t) }
+        return if (all) terms.all(found) else terms.any(found)
+    }
+}
+
 object SearchRank {
     /** A name as typed: lower case, the emoji and signs around it gone, spaces single. */
-    fun norm(s: String) = s.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+    fun norm(s: String) = Words.norm(s)
 
-    private val OPERATOR = Regex("^[a-zA-Z_]+:\\S+$")
-    private fun stem(w: String) = if (w.length > 4) w.replace(Regex("(ing|ed|es|s)$"), "") else w
+    /** Whether post [e] has every word of [q] (see [Words]). */
+    fun mentions(e: Event, q: String): Boolean = Words.has(Words.of(e), q)
 
-    /**
-     * Whether post [e] has every word of [q] (operators like sort:new aside), give or take an ending ("failed" finds
-     * "failing"), in its text, title, summary or #tags. A search relay may take a post with any one of the words, or
-     * ignore the search and send everything: only these are shown.
-     */
-    fun mentions(e: Event, q: String): Boolean {
-        val words = norm(q.trim().split(Regex("\\s+")).filterNot { OPERATOR.matches(it) }.joinToString(" ")).split(' ').filter { it.isNotEmpty() }
-        if (words.isEmpty()) return true
-        val body = norm(listOf(e.content, e.firstTag("title") ?: "", e.firstTag("summary") ?: "").joinToString(" ") + " " +
-            e.tags.filter { it.size > 1 && it[0] == "t" }.joinToString(" ") { it[1] })
-        return words.all { stem(it) in body }
+    /** Bridged copies (mostr, momostr, Bridgy Fed): real accounts duplicated with their followers. Not shown (as on Web). */
+    private val BRIDGES = Regex("(^|[.@])(mostr\\.pub|momostr\\.pink|brid\\.gy)$", RegexOption.IGNORE_CASE)
+    fun bridged(p: Person?): Boolean {
+        val a = p?.nip05?.trim().orEmpty()
+        return a.isNotEmpty() && (BRIDGES.containsMatchIn(a) || a.substringBefore('@').contains("_at_", ignoreCase = true))
     }
 
     fun exact(name: String?, q: String) = name != null && norm(name) == norm(q) && norm(q).isNotEmpty()
@@ -199,10 +236,7 @@ object AuthorQuery {
     /** Whether [e] is a post or article that has the words of [rest] in it: [all] of them, or at least one (no words: any post). */
     fun has(e: Event, rest: String, all: Boolean): Boolean {
         if (e.kind != 1 && e.kind != 30023) return false
-        val words = SearchRank.norm(rest).split(' ').filter { it.isNotEmpty() }
-        if (words.isEmpty()) return true
-        val c = SearchRank.norm(e.content + " " + (e.tags.firstOrNull { it.size > 1 && it[0] == "title" }?.get(1) ?: ""))
-        return if (all) words.all { it in c } else words.any { it in c }
+        return Words.has(Words.of(e), rest, all)
     }
 
     /**

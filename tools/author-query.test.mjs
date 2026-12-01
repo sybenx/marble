@@ -3,7 +3,7 @@
 // posts about "failed"), then the page kept only posts saying "from:fiatjaf failed" word for word: none.
 //   node tools/author-query.test.mjs
 import { split, explicit, anyone } from "../site/js/author-query.js";
-import { queryRe } from "../site/js/find.js";
+import { hasWords } from "../site/js/words.js";
 
 let n = 0;
 const ok = (c, m) => { if (!c) throw new Error("FAIL: " + m); n++; };
@@ -21,8 +21,9 @@ ok(explicit("from:x failed") === null, "a one-letter name");
 
 // ── the words everything else looks for ──
 const post = "the app didn't even know my public key as the bunker stuff had failed";
-ok(!queryRe("from:fiatjaf failed").test(post), "the whole text matches no post (what happened)");
-ok(queryRe(explicit("from:fiatjaf failed").rest).test(post), "the rest does");
+ok(!hasWords(post, "fiatjaf failed"), "the name as a word matches no post (what happened)");
+ok(hasWords(post, "from:fiatjaf failed"), "from:name is an operator, not a word looked for");
+ok(hasWords(post, explicit("from:fiatjaf failed").rest), "the rest does");
 
 // ── nobody you follow: the person people search found ──
 const FIAT = "3b".repeat(32), FAKE = "aa".repeat(32), OTHER = "bb".repeat(32), PART = "cc".repeat(32);
