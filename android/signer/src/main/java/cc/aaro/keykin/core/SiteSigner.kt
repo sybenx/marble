@@ -45,6 +45,11 @@ class SiteSigner(
      * Defaults to [changed]; an app whose [changed] does more (redraws, tells a server) passes a plain save.
      */
     private val saved: (JSONObject) -> Unit = changed,
+    /**
+     * A relay a site uses keeps failing: its address and why, at most once an hour per relay. No keys or
+     * messages, so a release build can keep it (Marble's error log), to work out afterwards why a site got no answer.
+     */
+    private val trouble: (String) -> Unit = {},
 ) {
     companion object {
         const val TICKET_SECONDS = 900L
@@ -64,6 +69,10 @@ class SiteSigner(
         const val SEEN_MAX = 2000
         const val SEEN_SAVED_MAX = 200
         const val RETRY_CAP_MS = 60_000L
+        /** A socket still not open after this long is taken as stuck (OkHttp gives up connecting after 10 s). */
+        const val STUCK_MS = 20_000L
+        /** A relay that keeps failing is reported this often at most. */
+        const val REPORT_EVERY_MS = 3_600_000L
         /** The wait before retry number [attempt] (0 first): 1 s doubling to a minute, each a random half to all of that. */
         fun retryDelayMs(attempt: Int, rnd: Double = Math.random()): Long {
             val full = minOf(RETRY_CAP_MS, 1000L shl attempt.coerceIn(0, 16))
@@ -98,6 +107,12 @@ class SiteSigner(
     private val opened = ConcurrentHashMap.newKeySet<String>()
     /** Retries waiting, per relay: how many in a row have failed since it last answered. */
     private val attempts = ConcurrentHashMap<String, Int>()
+    /** When the socket now in [sockets] for a relay was started (ms), to spot one stuck connecting. */
+    private val startedAt = ConcurrentHashMap<String, Long>()
+    /** Each relay's last failure: when (ms) and why, for the error log. */
+    private val lastFail = ConcurrentHashMap<String, Pair<Long, String>>()
+    /** When each relay was last reported to [trouble] (ms). */
+    private val reported = ConcurrentHashMap<String, Long>()
     private val retries = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "site-signer-retry").apply { isDaemon = true } }
     @Volatile private var running = false
     /** The clock, in seconds (tests set it). */
@@ -155,18 +170,55 @@ class SiteSigner(
             if (!known(client)) state.getJSONArray("clients").put(JSONObject().put("key", client).put("relays", JSONArray(relays)).put("added", now()).put("used", now()).put("grant", hex(random(16))).put("via", "A nostrconnect code").put("lists", lists).put("dms", dms).apply { if (origin != null) put("origin", origin); if (place != null) put("as", place); if (how != null) put("how", how); deviceLabel(device)?.let { put("device", it) } })
             changed(state)
         }
+        // You're waiting on these: no backing off from earlier failures, and none left stuck connecting.
+        for (url in relays) attempts.remove(url)
         start()
+        unstick(relays)
         val body = JSONObject().put("id", hex(random(8))).put("result", secret).toString()
         val ev = reply(client, body)
-        val end = System.currentTimeMillis() + 15_000
+        val began = System.currentTimeMillis(); val end = began + 15_000
         var sent = 0
-        // A relay may still be connecting: say it once on each as it opens.
-        val told = HashSet<String>()
+        // A relay may still be connecting: say it once on each as it opens. One that fails is tried again every
+        // 2 s while this waits, not after its usual back-off.
+        val told = HashSet<String>(); val tried = HashMap<String, Long>()
         while (System.currentTimeMillis() < end && told.size < relays.size) {
-            for (url in relays) if (url !in told && url in opened) { sockets[url]?.let { if (it.send(JSONArray().put("EVENT").put(ev).toString())) { told.add(url); sent++ } } }
+            for (url in relays) if (url !in told) {
+                if (url in opened) { sockets[url]?.let { if (it.send(JSONArray().put("EVENT").put(ev).toString())) { told.add(url); sent++ } } }
+                else synchronized(sockets) {
+                    val t = System.currentTimeMillis()
+                    if (running && !sockets.containsKey(url) && t - (tried[url] ?: 0) >= 2000) { tried[url] = t; open(url) }
+                }
+            }
             if (told.size < relays.size) Thread.sleep(150)
         }
-        if (sent == 0) { signOut(client); refuse("no_relay") }
+        if (sent == 0) {
+            val why = relays.joinToString("; ") { relayState(it, began) }
+            log("site ${client.take(8)} sign-in reached no relay: $why")
+            signOut(client); refuse("no_relay", why)
+        }
+    }
+
+    /** What's known about [url] for the error log: open, connecting for how long, or its last failure (since [after], ms). */
+    internal fun relayState(url: String, after: Long = 0): String {
+        val t = System.currentTimeMillis()
+        val state = when {
+            url in opened -> "open"
+            sockets.containsKey(url) -> "connecting for ${(t - (startedAt[url] ?: t)) / 1000} s"
+            else -> "waiting to retry"
+        }
+        val fail = lastFail[url]?.let { (at, why) -> ", last failure ${(t - at) / 1000} s ago${if (at < after) " (before this)" else ""}: $why" } ?: ", no failure seen"
+        return "$url: $state, ${attempts[url] ?: 0} failed in a row$fail"
+    }
+
+    /** Drops sockets to [urls] stuck connecting for more than [STUCK_MS], so they're made again. */
+    private fun unstick(urls: Collection<String>) {
+        val t = System.currentTimeMillis()
+        synchronized(sockets) {
+            for (url in urls) if (url !in opened && sockets.containsKey(url) && t - (startedAt[url] ?: t) > STUCK_MS) {
+                log("relay $url stuck connecting, starting over"); lastFail[url] = t to "stuck connecting"
+                startedAt.remove(url); sockets.remove(url)?.cancel(); if (running) open(url)
+            }
+        }
     }
 
     /** A site's two switches, from its sheet. False: no such site. */
@@ -194,7 +246,7 @@ class SiteSigner(
     }
     fun stop() {
         running = false
-        synchronized(sockets) { sockets.values.forEach { it.close(1000, null) }; sockets.clear(); opened.clear(); attempts.clear() }
+        synchronized(sockets) { sockets.values.forEach { it.close(1000, null) }; sockets.clear(); opened.clear(); attempts.clear(); startedAt.clear() }
     }
 
     /**
@@ -204,8 +256,9 @@ class SiteSigner(
     fun reconnectNow(fresh: Boolean = false) {
         if (!running) return
         attempts.clear()
-        if (fresh) synchronized(sockets) { for (url in sockets.keys.toList()) { opened.remove(url); sockets.remove(url)?.close(1000, null) } }
+        if (fresh) synchronized(sockets) { for (url in sockets.keys.toList()) { opened.remove(url); startedAt.remove(url); sockets.remove(url)?.close(1000, null) } }
         sync()
+        unstick(sockets.keys.toList())
     }
 
     /** Every relay a site or a waiting ticket names. Drops tickets that ran out. */
@@ -219,7 +272,7 @@ class SiteSigner(
     private fun sync() {
         val want = wanted()
         synchronized(sockets) {
-            for (url in sockets.keys.toList()) if (url !in want) { log("letting go of $url"); opened.remove(url); attempts.remove(url); sockets.remove(url)?.close(1000, null) }
+            for (url in sockets.keys.toList()) if (url !in want) { log("letting go of $url"); opened.remove(url); attempts.remove(url); startedAt.remove(url); sockets.remove(url)?.close(1000, null) }
             if (running) for (url in want) if (!sockets.containsKey(url)) open(url)
         }
     }
@@ -232,9 +285,12 @@ class SiteSigner(
     /** How many requests are remembered as answered (for tests). */
     internal fun seenCount(): Int = synchronized(seen) { seen.size }
 
+    /** Called holding the lock on [sockets], so its callbacks (which take it too) see this socket stored first. */
     private fun open(url: String) {
-        val ws = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+        val ws = try { http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
+                // A socket replaced meanwhile (stuck, or the network moved) isn't this relay's any more.
+                synchronized(sockets) { if (sockets[url] !== ws) { ws.cancel(); return } }
                 log("listening on $url")
                 opened.add(url)
                 ws.send(JSONArray().put("REQ").put("keykin").put(JSONObject().put("kinds", JSONArray().put(24133)).put("#p", JSONArray().put(pubkey)).put("since", since())).toString())
@@ -248,15 +304,34 @@ class SiteSigner(
                     }
                 } catch (_: Exception) { }
             }
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) = lost(url, ws)
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) { log("relay $url failed: ${t.message}"); lost(url, ws) }
-        })
+            override fun onClosing(ws: WebSocket, code: Int, reason: String) { ws.close(1000, null) }
+            override fun onClosed(ws: WebSocket, code: Int, reason: String) = lost(url, ws, "closed by the relay ($code${if (reason.isNotBlank()) " $reason" else ""})")
+            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                val why = "${t.javaClass.simpleName}: ${t.message ?: ""}" + (response?.let { " (HTTP ${it.code})" } ?: "")
+                log("relay $url failed: $why"); lost(url, ws, why)
+            }
+        }) } catch (e: Exception) {
+            // A malformed address: nothing to connect to, and nothing that will ever call back.
+            log("relay $url can't be used: ${e.message}"); lastFail[url] = System.currentTimeMillis() to "bad address: ${e.message}"; return
+        }
         sockets[url] = ws
+        startedAt[url] = System.currentTimeMillis()
     }
-    private fun lost(url: String, ws: WebSocket) {
-        opened.remove(url)
-        if (!sockets.remove(url, ws) || !running) return
-        val n = attempts.merge(url, 1, Int::plus)!! - 1
+    private fun lost(url: String, ws: WebSocket, why: String) {
+        // Under the lock: a failure that comes before open() has stored this socket waits until it has, and is not lost
+        // (it was, before: the dead socket stayed stored, the relay counted as still connecting and was never tried again).
+        val n = synchronized(sockets) {
+            if (sockets[url] !== ws) return
+            opened.remove(url); sockets.remove(url); startedAt.remove(url)
+            val t = System.currentTimeMillis(); lastFail[url] = t to why
+            if (!running) return
+            attempts.merge(url, 1, Int::plus)!! - 1
+        }
+        // A relay that has failed three times in a row is worth a line in the error log (once an hour).
+        if (n >= 2) {
+            val t = System.currentTimeMillis()
+            if (t - (reported[url] ?: 0) >= REPORT_EVERY_MS) { reported[url] = t; trouble("relay $url keeps failing: ${n + 1} in a row, last: $why") }
+        }
         val wait = retryDelayMs(n)
         log("relay $url: trying again in ${wait / 1000} s")
         retries.schedule({

@@ -180,7 +180,7 @@ class Signer(private val context: Context, val slot: String = "0") {
         "site_silent" -> "The site didn't answer. Ask it for a new code."
         "digits_differ" -> "The digits were different, so nothing was sent."
         "site_declined" -> "The site cancelled."
-        "no_relay" -> "Couldn't reach the site's relay."
+        "no_relay" -> "Couldn't connect to the site. Check your internet connection, then try again."
         // Marble's own sentences (error(…), check(…), or why() thrown on) say what to do; any other exception's text doesn't.
         null -> e.message?.takeIf { e is IllegalStateException && it.isNotBlank() }
             ?: if (e is java.io.IOException) "Couldn't connect. Check this phone's connection, then try again." else "That didn't work. Try again in a moment."
@@ -1188,7 +1188,7 @@ class Signer(private val context: Context, val slot: String = "0") {
     private val sites: SiteSigner by lazy {
         val st = secrets.load("signer")?.let { try { JSONObject(it) } catch (_: Exception) { null } } ?: SiteSigner.fresh().also { secrets.save("signer", it.toString()) }
         SiteSigner({ accountHex() }, ::siteAct, st, { secrets.save("signer", it.toString()); showSites(); grantsChanged() }, { if (debuggable) android.util.Log.i("Keykin", it) }, ::childKnown,
-            { secrets.save("signer", it.toString()) })
+            { secrets.save("signer", it.toString()) }, { ErrorLog.record("site-relay", null, "detail" to it) })
     }
     private val qrstStore = Store(object : KeyValue {
         private val prefs = context.getSharedPreferences("qrst", Context.MODE_PRIVATE)
@@ -1371,7 +1371,7 @@ class Signer(private val context: Context, val slot: String = "0") {
         ui.update { it.copy(error = null, connect = Connect(origin, Connect.Stage.WORKING, "Telling $origin…")) }
         work.execute {
             try { place?.let { childFor(it) }; sites.acceptNostrConnect(nc.client, nc.relays, nc.secret, origin, place, lists, dms, how, nc.device); finishConnect(origin, Outcome.DELIVERED, place != null); held?.let { pointerCheck(it) } }
-            catch (e: Exception) { failConnect(origin, why(e)) }
+            catch (e: Exception) { failConnect(origin, why(e).let { w -> if ((e as? KeykinException)?.code == "no_relay") "Couldn't connect to $origin. Check your internet connection, then try again." else w }) }
         }
     }
 

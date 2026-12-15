@@ -20,8 +20,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * sends and misses. [forward]: what a client publishes is also stored and passed on, as a real relay does, so a
  * site and the signer can talk through it (Nip46RoundTripSmokeTest).
  */
-class FakeRelay(private val forward: Boolean = false) : AutoCloseable {
-    private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+class FakeRelay(private val forward: Boolean = false, port: Int = 0) : AutoCloseable {
+    private val server = ServerSocket(port, 50, InetAddress.getLoopbackAddress())
     val url = "ws://127.0.0.1:${server.localPort}"
     /** Every REQ filter received. */
     val reqs = LinkedBlockingQueue<JSONObject>()

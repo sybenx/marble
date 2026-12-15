@@ -186,4 +186,27 @@ class SiteSignerRelayTest {
         assertEquals("the same request twice is answered once", 1, sent.size)
         assertTrue(lastSaved!!.getJSONArray("seen").length() <= SiteSigner.SEEN_SAVED_MAX)
     }
+
+    private fun freePort() = java.net.ServerSocket(0).use { it.localPort }
+
+    /** A nostrconnect sign-in whose relay is down at first and comes up while it waits gets through. */
+    @Test fun nostrConnectReachesARelayThatComesUpWhileItWaits() {
+        val port = freePort(); val url = "ws://127.0.0.1:$port"
+        val s = signer(SiteSigner.fresh()); val site = Site(s.pubkey)
+        var r: FakeRelay? = null
+        Thread { Thread.sleep(3000); r = FakeRelay(port = port).also { relays += it } }.start()
+        s.acceptNostrConnect(site.pub, listOf(url), "the-secret", "site.example")
+        assertTrue(until { r?.published?.isNotEmpty() == true })
+        assertEquals("the-secret", site.read(r!!.published.poll()!!).getString("result"))
+    }
+
+    /** No relay reached: the refusal says, for the error log, which relays and why. */
+    @Test fun nostrConnectThatReachesNoRelaySaysWhy() {
+        val url = "ws://127.0.0.1:${freePort()}"
+        val s = signer(SiteSigner.fresh()); val site = Site(s.pubkey)
+        val e = try { s.acceptNostrConnect(site.pub, listOf(url), "x", "site.example"); null } catch (e: KeykinException) { e }
+        assertEquals("no_relay", e!!.code)
+        assertTrue(e.message!!, url in e.message!! && "ConnectException" in e.message!!)
+        assertTrue("signed out again", s.sites().isEmpty())
+    }
 }
